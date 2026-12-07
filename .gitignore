@@ -1,0 +1,54 @@
+# Binaries
+bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/agentguard
+dist/
+
+# Test & coverage
+*.test
+*.out
+coverage.out
+coverage.html
+*.coverprofile
+
+# Go workspace
+go.work
+go.work.sum
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Local config & data (never commit real sessions)
+.agentguard/
+*.jsonl
+!testdata/*.jsonl
+!testdata/**/*.jsonl
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Release artifacts
+*.tar.gz
+*.zip
+checksums.txt
+
+# Debug
+debug/
+tmp/
+temp/
+
+# Local toolchains
+.toolchain/

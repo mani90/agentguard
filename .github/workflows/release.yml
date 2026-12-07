@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+
+      - name: Extract version
+        id: ver
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_OUTPUT
+
+      - name: Build binaries
+        env:
+          VERSION: ${{ steps.ver.outputs.VERSION }}
+        run: |
+          mkdir -p dist
+          COMMIT=$(git rev-parse --short HEAD)
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}"
+
+          # Linux amd64
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="$LDFLAGS" \
+            -o dist/agentguard_${VERSION}_linux_amd64 ./cmd/agentguard
+
+          # Linux arm64
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="$LDFLAGS" \
+            -o dist/agentguard_${VERSION}_linux_arm64 ./cmd/agentguard
+
+          # macOS amd64
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="$LDFLAGS" \
+            -o dist/agentguard_${VERSION}_darwin_amd64 ./cmd/agentguard
+
+          # macOS arm64 (Apple Silicon)
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="$LDFLAGS" \
+            -o dist/agentguard_${VERSION}_darwin_arm64 ./cmd/agentguard
+
+          # Windows amd64
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="$LDFLAGS" \
+            -o dist/agentguard_${VERSION}_windows_amd64.exe ./cmd/agentguard
+
+          # Checksums
+          cd dist
+          sha256sum * > checksums.txt
+          cat checksums.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: agentguard v${{ steps.ver.outputs.VERSION }}
+          body: |
+            ## agentguard v${{ steps.ver.outputs.VERSION }} (Phase 0)
+
+            Pure-Go localhost proxy + Validation Scorecard for AI coding agents.
+
+            ### Install
+
+            Download the binary for your platform, make it executable, and run:
+
+            ```bash
+            chmod +x agentguard_*
+            ./agentguard_* version
+            ./agentguard_* report --file testdata/sample_validation.jsonl
+            ```
+
+            Or build from source:
+
+            ```bash
+            CGO_ENABLED=0 go install github.com/epnmanikandan/agentguard/cmd/agentguard@v${{ steps.ver.outputs.VERSION }}
+            ```
+
+            See [README](https://github.com/epnmanikandan/agentguard#readme) for full usage.
+          files: |
+            dist/*
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
