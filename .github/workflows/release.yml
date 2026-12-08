@@ -6,12 +6,16 @@ name: Release
 #   - GitHub Releases: archives, raw binaries, deb/rpm/apk/Arch packages,
 #     checksums, SBOMs, and build provenance attestations.
 #   - Homebrew: updates the tap for stable tags.
-#   - npm: publishes the `agentguard` wrapper so `npx agentguard` works.
+#   - npm: publishes the `@mani90/agentguard` wrapper so
+#     `npx @mani90/agentguard` works. The name is scoped because npm rejects
+#     `agentguard` as too similar to the existing `agent-guard` package.
 #
 # Required repository secrets:
 #   HOMEBREW_TAP_TOKEN  Fine-grained PAT with contents:write on the tap
 #                       repository. The tap (mani90/homebrew-tap) must exist.
-#   NPM_TOKEN           npm automation token that can publish `agentguard`.
+#   NPM_TOKEN           npm automation token that can publish
+#                       `@mani90/agentguard`. It must belong to the account or
+#                       organization that owns the scope.
 #
 # Tags must look like v1.2.3 or v1.2.3-rc.1. Prereleases are published to
 # npm under the `next` dist-tag and skip the Homebrew tap.
@@ -268,12 +272,23 @@ jobs:
           tarball="$(npm pack --silent | tail -n 1)"
           echo "Packaged $tarball"
 
+          # Skip the postinstall download here (it would fetch the same release
+          # asset the wrapper fetches below) so a failed download is caught by
+          # the wrapper check rather than by a silently-skipped install hook.
           install_dir="$(mktemp -d)"
           cd "$install_dir"
           npm init --yes >/dev/null
-          npm install --no-audit --no-fund --loglevel=error "${package_dir}/${tarball}"
+          AGENTGUARD_SKIP_DOWNLOAD=1 \
+            npm install --no-audit --no-fund --loglevel=error "${package_dir}/${tarball}"
 
-          output="$(AGENTGUARD_QUIET=1 ./node_modules/.bin/agentguard version)"
+          wrapper="./node_modules/.bin/agentguard"
+          if [[ ! -x "$wrapper" ]]; then
+            echo "::error::The package installed without a node_modules/.bin/agentguard executable."
+            find node_modules -maxdepth 3 2>&1 || true
+            exit 1
+          fi
+
+          output="$(AGENTGUARD_QUIET=1 "$wrapper" version)"
           printf '%s\n' "$output"
           if ! grep -qF "$VERSION" <<<"$output"; then
             echo "::error::The installed wrapper reported an unexpected version."
@@ -282,6 +297,7 @@ jobs:
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_PACKAGE: "@mani90/agentguard"
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
@@ -296,8 +312,8 @@ jobs:
             dist_tag="next"
           fi
 
-          if npm view "agentguard@${VERSION}" version >/dev/null 2>&1; then
-            echo "::notice::agentguard@${VERSION} is already published; skipping."
+          if npm view "${NPM_PACKAGE}@${VERSION}" version >/dev/null 2>&1; then
+            echo "::notice::${NPM_PACKAGE}@${VERSION} is already published; skipping."
             exit 0
           fi
 
