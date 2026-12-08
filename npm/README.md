@@ -1,4 +1,4 @@
-# agentguard (npm)
+# @mani90/agentguard (npm)
 
 This package makes [agentguard](https://github.com/mani90/agentguard) available
 through npm and `npx`. It is a thin wrapper around the native Go binary.
@@ -6,11 +6,11 @@ through npm and `npx`. It is a thin wrapper around the native Go binary.
 ## Usage
 
 ```bash
-npx agentguard@latest --help
-npx agentguard@latest report --file ~/.agentguard/events.jsonl
+npx @mani90/agentguard@latest --help
+npx @mani90/agentguard@latest report --file ~/.agentguard/events.jsonl
 
 # or install it globally
-npm install -g agentguard
+npm install -g @mani90/agentguard
 agentguard version
 ```
 
