@@ -267,12 +267,23 @@ jobs:
           tarball="$(npm pack --silent | tail -n 1)"
           echo "Packaged $tarball"
 
+          # Skip the postinstall download here (it would fetch the same release
+          # asset the wrapper fetches below) so a failed download is caught by
+          # the wrapper check rather than by a silently-skipped install hook.
           install_dir="$(mktemp -d)"
           cd "$install_dir"
           npm init --yes >/dev/null
-          npm install --no-audit --no-fund --loglevel=error "${package_dir}/${tarball}"
+          AGENTGUARD_SKIP_DOWNLOAD=1 \
+            npm install --no-audit --no-fund --loglevel=error "${package_dir}/${tarball}"
 
-          output="$(AGENTGUARD_QUIET=1 ./node_modules/.bin/agentguard version)"
+          wrapper="./node_modules/.bin/agentguard"
+          if [[ ! -x "$wrapper" ]]; then
+            echo "::error::The package installed without a node_modules/.bin/agentguard executable."
+            find node_modules/agentguard -maxdepth 2 2>&1 || true
+            exit 1
+          fi
+
+          output="$(AGENTGUARD_QUIET=1 "$wrapper" version)"
           printf '%s\n' "$output"
           if ! grep -qF "$VERSION" <<<"$output"; then
             echo "::error::The installed wrapper reported an unexpected version."
