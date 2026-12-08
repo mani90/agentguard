@@ -53,7 +53,7 @@ func TestExtractSessionHintFromSerializedUserID(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := extractSessionHint(body); got != tc.want {
+			if got := sessionHint(extractSessionMeta(body).Raw); got != tc.want {
 				t.Fatalf("session hint = %q; want %q", got, tc.want)
 			}
 		})
