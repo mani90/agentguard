@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/epnmanikandan/agentguard/internal/config"
-	"github.com/epnmanikandan/agentguard/internal/telemetry"
+	"github.com/mani90/agentguard/internal/config"
+	"github.com/mani90/agentguard/internal/telemetry"
 )
 
 func sample(t *testing.T) *Scorecard {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/epnmanikandan/agentguard/internal/telemetry"
+	"github.com/mani90/agentguard/internal/telemetry"
 )
 
 // AnthropicUsage matches the usage object returned by the Anthropic API.
@@ -42,12 +42,14 @@ type anthropicAccumulator struct {
 func newAnthropicAccumulator(body []byte) *anthropicAccumulator {
 	return &anthropicAccumulator{
 		meta: turnMeta{
-			provider:   "anthropic",
-			model:      ParseAnthropicRequestModel(body),
-			sessionID:  extractSessionHint(body),
-			stream:     isStreamRequest(body),
-			secretHits: ScanSecrets(lastUserContent(body)),
-			errSigs:    extractAnthropicErrorSignatures(body),
+			provider:       "anthropic",
+			model:          ParseAnthropicRequestModel(body),
+			sessionID:      extractSessionHint(body),
+			agentWorkspace: extractSessionMeta(body).Workspace,
+			agentParent:    extractSessionMeta(body).Parent,
+			stream:         isStreamRequest(body),
+			secretHits:     ScanSecrets(lastUserContent(body)),
+			errSigs:        extractAnthropicErrorSignatures(body),
 		},
 		blocks: map[int]*anthropicBlock{},
 	}
@@ -136,6 +138,10 @@ func (a *anthropicAccumulator) OnFrame(f SSEFrame) {
 
 func (a *anthropicAccumulator) OnResponseHeaders(h http.Header) { a.meta.OnResponseHeaders(h) }
 
+func (a *anthropicAccumulator) Identity() (string, string) {
+	return a.meta.sessionID, a.meta.model
+}
+
 func (a *anthropicAccumulator) OnJSON(body []byte) {
 	var resp struct {
 		Model   string                  `json:"model"`
@@ -182,6 +188,19 @@ func ParseAnthropicRequestModel(body []byte) string {
 }
 
 var embeddedSessionID = regexp.MustCompile(`(?i)(?:^|[,{[:space:]])["']?session_id["']?\s*:\s*["']([^"'\s,}]+)`)
+
+// extractSessionMeta reads the harness metadata that identifies an agent.
+func extractSessionMeta(body []byte) telemetry.SessionMeta {
+	var req struct {
+		Metadata struct {
+			UserID string `json:"user_id"`
+		} `json:"metadata"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return telemetry.SessionMeta{}
+	}
+	return telemetry.ParseSessionMeta(req.Metadata.UserID)
+}
 
 func extractSessionHint(body []byte) string {
 	var req struct {

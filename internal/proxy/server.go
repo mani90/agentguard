@@ -15,8 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/epnmanikandan/agentguard/internal/config"
-	"github.com/epnmanikandan/agentguard/internal/telemetry"
+	"github.com/mani90/agentguard/internal/config"
+	"github.com/mani90/agentguard/internal/control"
+	"github.com/mani90/agentguard/internal/telemetry"
 )
 
 // Recorder is the storage sink for sanitized turn records.
@@ -37,6 +38,11 @@ type Options struct {
 	OpenAIURL    string
 	MaxBodyBytes int64
 	Transport    http.RoundTripper
+	Control      *control.Registry
+	ControlToken string
+	// AgentKey locates this capture inside its tree; recorded on every turn
+	// so the monitor can rebuild parent/child relationships.
+	AgentKey string
 }
 
 type bodyKey struct{}
@@ -52,6 +58,9 @@ type Server struct {
 	anthropic    *httputil.ReverseProxy
 	openaiRP     *httputil.ReverseProxy
 	httpSrv      *http.Server
+	control      *control.Registry
+	controlToken string
+	agentKey     string
 }
 
 // NewServer builds a Server with production defaults.
@@ -79,11 +88,17 @@ func NewServerWithOptions(addr string, rec Recorder, verbose bool, opts Options)
 			ForceAttemptHTTP2:   true,
 		}
 	}
+	if rec != nil {
+		rec = &guardedRecorder{rec: rec}
+	}
 	s := &Server{
 		addr:         addr,
 		recorder:     rec,
 		verbose:      verbose,
 		maxBodyBytes: opts.MaxBodyBytes,
+		control:      opts.Control,
+		controlToken: opts.ControlToken,
+		agentKey:     strings.TrimSpace(opts.AgentKey),
 	}
 	s.anthropic = newReverseProxy(opts.AnthropicURL, opts.Transport, verbose)
 	s.openaiRP = newReverseProxy(opts.OpenAIURL, opts.Transport, verbose)
@@ -160,6 +175,9 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, "{\"status\":\"ok\",\"phase\":0}\n")
 	})
+	if s.control != nil && s.controlToken != "" {
+		mux.Handle(control.Prefix+"/", control.Handler(s.control, s.controlToken))
+	}
 	mux.HandleFunc("/", s.handle)
 	return mux
 }
@@ -197,8 +215,21 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		acc = newOpenAIAccumulator(body, kind == "responses")
 	}
 
+	if s.agentKey != "" && kind != "count_tokens" {
+		setAgentKey(acc, s.agentKey)
+	}
 	ctx := context.WithValue(r.Context(), bodyKey{}, body)
 	ctx = context.WithValue(ctx, accKey{}, acc)
+	var cancel context.CancelFunc
+	if s.control != nil && kind != "count_tokens" {
+		sessionID, model := acc.Identity()
+		ctx, cancel = context.WithCancel(ctx)
+		controlID := s.control.Add(telemetry.NormalizeSessionID(sessionID), model, cancel)
+		defer func() {
+			cancel()
+			s.control.Remove(controlID)
+		}()
+	}
 	p := s.anthropic
 	if provider == "openai" {
 		p = s.openaiRP
@@ -209,6 +240,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec := acc.Finish(sw.status, time.Since(start))
+	if cancel != nil && ctx.Err() != nil {
+		rec.ErrorSignatures = append(rec.ErrorSignatures, ErrUpstreamCancelled.Error())
+	}
 	if s.recorder != nil {
 		if err := s.recorder.Record(rec); err != nil && s.verbose {
 			log.Printf("agentguard: recorder: %v", err)

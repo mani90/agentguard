@@ -2,12 +2,13 @@ package monitor
 
 import (
 	"bytes"
+	"math"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/epnmanikandan/agentguard/internal/telemetry"
+	"github.com/mani90/agentguard/internal/telemetry"
 )
 
 func TestSnapshotAggregatesSessionsAndBurn(t *testing.T) {
@@ -68,16 +69,202 @@ func TestSnapshotIgnoresOldSpendForBurnAndTracksErrorLoop(t *testing.T) {
 	}
 }
 
+func TestSnapshotTracksContextPressureAndRoutingSavings(t *testing.T) {
+	now := time.Now().UTC()
+	state := &State{}
+	// Legacy haiku row: no routing fields, so the monitor derives the
+	// counterfactual from the pricing table.
+	state.Add(telemetry.TurnRecord{Timestamp: now.Add(-2 * time.Second), SessionID: "s", Model: "claude-haiku-4", InputTokens: 1_000_000, CostUSD: 0.80})
+	// Latest turn on Sonnet: 60k input + 20k cache read + 20k output = 100k.
+	state.Add(telemetry.TurnRecord{Timestamp: now, SessionID: "s", Model: "claude-sonnet-4", InputTokens: 60_000, CacheReadTokens: 20_000, OutputTokens: 20_000, CostUSD: 0.50})
+
+	got := state.Snapshot(now)
+	if len(got.Sessions) != 1 {
+		t.Fatalf("sessions: %+v", got.Sessions)
+	}
+	session := got.Sessions[0]
+	if session.ContextTokens != 100_000 || session.ContextLimit != 200_000 || session.ContextPct != 50 {
+		t.Fatalf("context: tokens=%d limit=%d pct=%v", session.ContextTokens, session.ContextLimit, session.ContextPct)
+	}
+	if got.ContextPct != 50 {
+		t.Fatalf("snapshot context pressure = %v", got.ContextPct)
+	}
+	// The 1M-input haiku turn displaces Sonnet: 3.00 - 0.80 = 2.20.
+	if math.Abs(session.SavedUSD-2.20) > 1e-6 || math.Abs(got.SavedUSD-2.20) > 1e-6 {
+		t.Fatalf("saved: session=%v snapshot=%v", session.SavedUSD, got.SavedUSD)
+	}
+}
+
+func TestSnapshotPrefersCapturedRoutingOutcome(t *testing.T) {
+	now := time.Now().UTC()
+	state := &State{}
+	state.Add(telemetry.TurnRecord{
+		Timestamp: now, SessionID: "s", Model: "claude-haiku-4", InputTokens: 1_000_000, CostUSD: 0.90,
+		BaselineModel: "claude-sonnet-4", SavedUSD: 0.25,
+	})
+	got := state.Snapshot(now)
+	if math.Abs(got.SavedUSD-0.25) > 1e-9 {
+		t.Fatalf("captured outcome ignored: %v", got.SavedUSD)
+	}
+}
+
+func TestSnapshotContextPressureUnavailableForUnknownModel(t *testing.T) {
+	now := time.Now().UTC()
+	state := &State{}
+	state.Add(telemetry.TurnRecord{Timestamp: now, SessionID: "s", Model: "totally-unknown", InputTokens: 4_000})
+	got := state.Snapshot(now)
+	if got.Sessions[0].ContextTokens != 4_000 || got.Sessions[0].ContextLimit != 0 || got.Sessions[0].ContextPct != 0 {
+		t.Fatalf("unknown model context: %+v", got.Sessions[0])
+	}
+	if got.ContextPct != 0 {
+		t.Fatalf("snapshot pressure = %v", got.ContextPct)
+	}
+	var out bytes.Buffer
+	if err := Render(&out, got); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "4,000 tokens (window unknown)") {
+		t.Fatalf("unknown window should still show tokens: %s", out.String())
+	}
+}
+
+func TestRenderShowsContextPressureAndRoutingSavings(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	snapshot := Snapshot{
+		UpdatedAt:  now,
+		ContextPct: 82,
+		SavedUSD:   0.1234,
+		Sessions: []Session{{
+			ID: "s", Model: "claude-sonnet-4", Turns: 2,
+			ContextTokens: 164_000, ContextLimit: 200_000, ContextPct: 82, SavedUSD: 0.1234,
+		}},
+	}
+	var out bytes.Buffer
+	if err := Render(&out, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"CONTEXT",
+		"164,000 / 200,000 tokens (82%) — high",
+		"SAVED",
+		"$0.1234",
+		"Context pressure:",
+		"worst 82% across sessions — high",
+		"Routing saved:",
+		"estimated vs frontier baseline",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("render missing %q: %s", want, out.String())
+		}
+	}
+}
+
 func TestRenderLabelsUnavailableData(t *testing.T) {
 	var out bytes.Buffer
 	err := Render(&out, Snapshot{UpdatedAt: time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"agentguard / top", "LIVE TRACE MONITOR", "Context pressure: unavailable", "Agent tree: session IDs only", "No turns captured yet."} {
+	for _, want := range []string{"agentguard / top", "LIVE TRACE MONITOR", "Context pressure: unavailable", "no cheaper-tier routing captured", "Agent tree: session IDs only", "No turns captured yet."} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("render missing %q: %s", want, out.String())
 		}
+	}
+}
+
+func TestViewTreeToggleHidesHierarchy(t *testing.T) {
+	view := &View{Tree: func(Snapshot) string { return "AGENT TREE\n  repo\n" }, ShowTree: true}
+	if view.HandleCommand("t", 1) {
+		t.Fatal("t must not quit")
+	}
+	if view.ShowTree {
+		t.Fatal("t should hide the tree")
+	}
+	var hidden bytes.Buffer
+	if err := RenderInteractive(&hidden, Snapshot{UpdatedAt: time.Now()}, view); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(hidden.String(), "AGENT TREE") {
+		t.Fatalf("hidden tree still rendered:\n%s", hidden.String())
+	}
+	view.HandleCommand("t", 1)
+	if !view.ShowTree {
+		t.Fatal("t should show the tree again")
+	}
+	var shown bytes.Buffer
+	if err := RenderInteractive(&shown, Snapshot{UpdatedAt: time.Now()}, view); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(shown.String(), "AGENT TREE") {
+		t.Fatalf("tree missing after toggle:\n%s", shown.String())
+	}
+	if !strings.Contains(shown.String(), "t tree") {
+		t.Fatalf("tree key hint missing:\n%s", shown.String())
+	}
+}
+
+func TestViewWithoutTreeOmitsTreeHint(t *testing.T) {
+	var out bytes.Buffer
+	if err := RenderInteractive(&out, Snapshot{UpdatedAt: time.Now()}, &View{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "t tree") {
+		t.Fatalf("tree hint shown without a tree provider:\n%s", out.String())
+	}
+}
+
+func TestRenderWithTreeShowsAgentHierarchy(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	anchors := map[string]telemetry.Anchor{
+		"dir:/work/repo": {Key: "dir:/work/repo", Name: "repo"},
+		"agent:a1":       {Key: "agent:a1", Name: "a1", Parent: "dir:/work/repo", Sessions: []string{"sess-agent"}},
+	}
+	snapshot := Snapshot{
+		UpdatedAt: now,
+		Sessions:  []Session{{ID: "sess-agent", Turns: 3, CostUSD: 0.5, AgentKey: "agent:a1"}},
+	}
+	var out bytes.Buffer
+	err := RenderWithTree(&out, snapshot, TreeOptions{Sessions: snapshot.Sessions, Anchors: anchors, Costs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := out.String()
+	for _, want := range []string{"Agent tree:", "repo", "a1", "3 turn(s)", "$0.5000"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("tree missing %q from output:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "session IDs only") {
+		t.Fatalf("tree should replace the placeholder:\n%s", rendered)
+	}
+}
+
+func TestRenderWithTreeKeepsQuietSubagents(t *testing.T) {
+	anchors := map[string]telemetry.Anchor{
+		"dir:/work/repo": {Key: "dir:/work/repo", Name: "repo", Sessions: []string{"s1"}},
+		"agent:quiet":    {Key: "agent:quiet", Name: "quiet", Parent: "dir:/work/repo"},
+	}
+	var out bytes.Buffer
+	snapshot := Snapshot{UpdatedAt: time.Now(), Sessions: []Session{{ID: "s1", Turns: 1}}}
+	if err := RenderWithTree(&out, snapshot, TreeOptions{Sessions: snapshot.Sessions, Anchors: anchors}); err != nil {
+		t.Fatal(err)
+	}
+	rendered := out.String()
+	if !strings.Contains(rendered, "quiet") {
+		t.Fatalf("quiet subagent missing from tree:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "session IDs only") {
+		t.Fatalf("tree fell back despite anchors:\n%s", rendered)
+	}
+}
+
+func TestRenderWithTreeFallsBackWithoutAnchors(t *testing.T) {
+	var out bytes.Buffer
+	if err := RenderWithTree(&out, Snapshot{UpdatedAt: time.Now()}, TreeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Agent tree: session IDs only") {
+		t.Fatalf("missing fallback line:\n%s", out.String())
 	}
 }
 

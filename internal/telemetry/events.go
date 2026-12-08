@@ -23,7 +23,20 @@ type TurnRecord struct {
 	IsReadOnly        bool           `json:"is_read_only"`
 	CostUSD           float64        `json:"cost_usd"`
 	CostSource        string         `json:"cost_source,omitempty"` // pricing_table | fallback | upstream
-	RawRequestID      string         `json:"raw_request_id,omitempty"`
+	// BaselineModel is the frontier model this turn displaced when it was
+	// served by a cheaper tier. Empty means there is no routing counterfactual.
+	BaselineModel string `json:"baseline_model,omitempty"`
+	// SavedUSD is the counterfactual saving captured for this turn, in USD.
+	SavedUSD     float64 `json:"saved_usd,omitempty"`
+	RawRequestID string  `json:"raw_request_id,omitempty"`
+	// AgentKey locates the agent instance inside the capture's tree; empty
+	// when the session was not correlated with an agent.
+	AgentKey string `json:"agent_key,omitempty"`
+	// AgentWorkspace is the harness working directory for the request, which
+	// is what separates sibling agents.
+	AgentWorkspace string `json:"agent_workspace,omitempty"`
+	// AgentParent is the parent agent the harness reported, if any.
+	AgentParent string `json:"agent_parent,omitempty"`
 }
 
 // TelemetryEvent is a lightweight event for the non-blocking bus (future phases).

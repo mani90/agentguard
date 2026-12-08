@@ -44,6 +44,7 @@ go.work.sum
 *.tar.gz
 *.zip
 checksums.txt
+npm/*.tgz
 
 # Debug
 debug/

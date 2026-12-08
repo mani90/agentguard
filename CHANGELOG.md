@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Release pipeline (`.github/workflows/release.yml`, `.goreleaser.yaml`): tagged releases publish GitHub archives (macOS, Linux, Windows on amd64/arm64), raw binaries, `deb`/`rpm`/`apk`/Arch packages, checksums, SPDX SBOMs, and build provenance attestations
+- Homebrew distribution through the `mani90/homebrew-tap` tap (`brew install mani90/tap/agentguard`), with the formula generated from `checksums.txt` by `scripts/update-homebrew-formula.sh`
+- npm package `agentguard` so `npx agentguard` works: a dependency-free wrapper that downloads the matching release binary, verifies its SHA-256, caches it, and execs it
+- Context pressure and routing savings: built-in and custom pricing entries now carry context windows; `top` reports per-session context usage, worst-session pressure, and estimated dollars saved versus the frontier baseline; turn records now include `baseline_model` and `saved_usd`
+- Parent/child agent tree: `internal/tree` correlates sessions into agent instances, `internal/telemetry` resolves anchors from captured `agent_workspace`/`agent_parent` metadata and Claude Code `<session>/subagents/agent-<id>.jsonl` transcripts, and turns now record `agent_key`, `agent_workspace`, and `agent_parent`
+- `agentguard tree` command renders the hierarchy as aligned text or `--json`; `top` prints it in `--once`, the line inspector, and the TUI's `AGENT TREE` pane toggled with `t`
+- Full-screen `agentguard top --interactive` TUI (Bubble Tea, alternate screen) with a live session table, inspector pane, active-stream badges, and `j`/`k`, `g`/`G`, `1`–`9`, `m`, `p`, `r`, `K`, `q` controls; piped input keeps the line-command inspector
+- Stream termination: `validate` serves an authenticated loopback control plane (`GET /__agentguard/control/active`, `POST /__agentguard/control/cancel`) guarded by an owner-only `control.token`, and `top` cancels a session's in-flight upstream request with `K`; cancelled turns are recorded with the error signature `stream cancelled by agentguard`
+- `top --control URL` flag for proxy addresses that differ from the configured one
+- Incremental trace tailing: `top` parses only newly appended JSONL lines and resets cleanly when the trace is truncated or rewritten
 - Phase 1 `agentguard top` live JSONL monitor with normalized session grouping, session spend, 60-second observed burn rate, last known tool, per-session token/cache totals, secret-pattern hit counts, latest error signature, and repeated-signal loop risk; includes `--once` snapshot mode and opt-in `--interactive` session navigation/inspection with spend sorting. Legacy serialized Claude session IDs are normalized when displayed.
 - Configurable Anthropic and OpenAI-compatible upstream base URLs via YAML, environment variables, or `validate` flags; official API endpoints remain the defaults
 - Anthropic Claude Sonnet 5 list pricing and per-turn OmniRoute cost-header support for provider-specific routed models
@@ -25,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Interactive inspector stays open while idle; raw key reads no longer time out and look like EOF
 - `Ctrl-C` in the interactive inspector now follows the normal quit path and restores terminal echo/canonical modes
 - Interactive inspector header now uses the `agentguard` product name
+
+- Turn recording is serialized so a cancelled stream freeing its handler cannot race the next turn
+
+- `validate` startup panel now prints the `CONTROL` endpoint alongside the listen address
 
 ### Changed
 - Non-interactive `top` snapshots now use the inspector's colorized header/table style, aligned columns, grouped token/security/error details, and comma-grouped token counts; terminal clears are emitted only for terminal output
@@ -46,5 +60,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI (test + build) and multi-platform release workflow
 - Full open-source scaffolding (LICENSE, CONTRIBUTING, CODE_OF_CONDUCT, SECURITY, issue/PR templates)
 
-[Unreleased]: https://github.com/epnmanikandan/agentguard/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/epnmanikandan/agentguard/releases/tag/v0.1.0
+[Unreleased]: https://github.com/mani90/agentguard/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/mani90/agentguard/releases/tag/v0.1.0

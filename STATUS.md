@@ -2,9 +2,14 @@
 
 **Phase 0 — Idea Validation & Shadow Profiler: COMPLETE**
 
-- Recorded: 2026-12-04T02:20:51Z
+- Recorded: 2026-12-04T02:20:51Z (Phase 1 verification refreshed 2026-12-08)
 - Binary: `bin/agentguard` (pure Go, `CGO_ENABLED=0`, darwin/arm64)
 - Proxy: **not running** — no listener on `127.0.0.1:4000` or `127.0.0.1:4101`, no `agentguard` process.
+
+**Phase 1 — Live Terminal Monitor: IN PROGRESS**
+
+Implemented: live JSONL tail (incremental), full-screen TUI, stream termination, the parent/child agent tree (`agentguard tree`, `top` output, TUI `t` pane), context pressure, and estimated routing savings.
+Pending: detailed loop sub-scores and navigable findings.
 
 ## Verification
 
@@ -12,10 +17,16 @@
 |-------|---------|--------|
 | Formatting | `gofmt -l ./cmd ./internal` | clean |
 | Vet | `CGO_ENABLED=0 go vet ./...` | clean |
-| Tests | `CGO_ENABLED=0 go test ./...` | 5/5 packages ok |
-| Race | `CGO_ENABLED=1 go test -race ./...` | 5/5 packages ok |
-| Build | `make build` | `bin/agentguard`, 9.5 MB |
-| Smoke | `validate --addr 127.0.0.1:4101` | `/healthz` ok, `/v1/health` ok, unknown path 404, SIGTERM exit 0 |
+| Tests | `CGO_ENABLED=0 go test ./...` | 9/10 packages ok (1 has no test files) |
+| Race | `CGO_ENABLED=1 go test -race ./...` | clean |
+| Build | `make build` | `bin/agentguard`, 11 MB |
+| Proxy smoke | `validate --addr 127.0.0.1:4101` | `/healthz` ok, `/v1/health` ok, unknown path 404, SIGTERM exit 0 |
+| Control plane | `GET /__agentguard/control/active` | 401 without token, live request listed with token |
+| Stream kill | `POST .../cancel?session=ID` and TUI `K` | upstream context cancelled, client stream closed, active list empty |
+| TUI keys | `j` `k` `1` `m` `t` `p` `r` `K` `q` `Ctrl-C` | all behave as documented; terminal restored on exit |
+| Agent tree | `agentguard tree` and `top --once` | real Claude Code capture shows the session with its `subagents/agent-*.jsonl` children; unrelated transcripts ignored; `--json` parses |
+| Context pressure | `top --once`, TUI inspector | latest prompt+cache+output against the model window; high at 75%, critical at 90%; unknown windows show tokens without a percentage |
+| Routing savings | turn capture and `top` | cheaper-tier turns record `baseline_model`/`saved_usd`; legacy rows fall back to the pricing counterfactual; frontier turns stay at zero |
 
 ## Sample scorecard (recorded)
 
@@ -40,10 +51,13 @@ Reproduce: `make test && ./bin/agentguard report --file testdata/sample_validati
 
 ```bash
 ./bin/agentguard validate                      # capture on 127.0.0.1:4000
+./bin/agentguard top --interactive             # full-screen console; t toggles the agent tree, K cancels a live stream
+./bin/agentguard tree                          # parent/child agent tree for the latest trace
 ./bin/agentguard report --import-claude-logs   # audit existing Claude Code sessions
 ```
 
 ## Notes
 
 - Go 1.27.4 was installed at `.toolchain/go` (gitignored) because no system Go was present.
-- The checkout has no `.git` directory, so builds use `-buildvcs=false` and no commit was created.
+- Bubble Tea v1.2.4 and Lipgloss v1.1.0 are pinned because later releases require Go 1.24; `go.mod` stays at `go 1.22.2`.
+- The TUI activates only when stdin and stdout are terminals; piped input uses the line-command inspector.

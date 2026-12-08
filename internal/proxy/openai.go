@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/epnmanikandan/agentguard/internal/telemetry"
+	"github.com/mani90/agentguard/internal/telemetry"
 )
 
 // OpenAIUsage covers both chat-completions and Responses API payloads.
@@ -89,12 +89,14 @@ type openaiAccumulator struct {
 func newOpenAIAccumulator(body []byte, responses bool) *openaiAccumulator {
 	return &openaiAccumulator{
 		meta: turnMeta{
-			provider:   "openai",
-			model:      ParseOpenAIRequestModel(body),
-			sessionID:  extractOpenAISessionHint(body),
-			stream:     isStreamRequest(body),
-			secretHits: ScanSecrets(lastOpenAIUserContent(body)),
-			errSigs:    extractOpenAIErrorSignatures(body),
+			provider:       "openai",
+			model:          ParseOpenAIRequestModel(body),
+			sessionID:      extractOpenAISessionHint(body),
+			agentWorkspace: extractOpenAISessionMeta(body).Workspace,
+			agentParent:    extractOpenAISessionMeta(body).Parent,
+			stream:         isStreamRequest(body),
+			secretHits:     ScanSecrets(lastOpenAIUserContent(body)),
+			errSigs:        extractOpenAIErrorSignatures(body),
 		},
 		responses: responses,
 		calls:     map[int]*openAIToolCall{},
@@ -200,6 +202,10 @@ func (a *openaiAccumulator) appendToolCall(tc openAIToolCall) {
 
 func (a *openaiAccumulator) OnResponseHeaders(h http.Header) { a.meta.OnResponseHeaders(h) }
 
+func (a *openaiAccumulator) Identity() (string, string) {
+	return a.meta.sessionID, a.meta.model
+}
+
 func (a *openaiAccumulator) OnJSON(body []byte) {
 	var resp openAIResponse
 	if json.Unmarshal(body, &resp) != nil {
@@ -283,9 +289,29 @@ func extractOpenAISessionHint(body []byte) string {
 		return ""
 	}
 	if v := strings.TrimSpace(req.PromptCacheKey); v != "" {
+		if meta := telemetry.ParseSessionMeta(v); meta.ID != "" {
+			return meta.ID
+		}
 		return v
 	}
-	return strings.TrimSpace(req.User)
+	if v := strings.TrimSpace(req.User); v != "" {
+		if meta := telemetry.ParseSessionMeta(v); meta.ID != "" {
+			return meta.ID
+		}
+		return v
+	}
+	return ""
+}
+
+func extractOpenAISessionMeta(body []byte) telemetry.SessionMeta {
+	var req openAIRequest
+	if json.Unmarshal(body, &req) != nil {
+		return telemetry.SessionMeta{}
+	}
+	if v := strings.TrimSpace(req.PromptCacheKey); v != "" {
+		return telemetry.ParseSessionMeta(v)
+	}
+	return telemetry.ParseSessionMeta(req.User)
 }
 
 func lastOpenAIUserContent(body []byte) string {

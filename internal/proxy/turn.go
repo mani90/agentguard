@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/epnmanikandan/agentguard/internal/config"
-	"github.com/epnmanikandan/agentguard/internal/telemetry"
+	"github.com/mani90/agentguard/internal/config"
+	"github.com/mani90/agentguard/internal/telemetry"
 )
 
 // tokenUsage is provider-neutral cached/non-cached token accounting.
@@ -26,6 +26,7 @@ type turnAccumulator interface {
 	OnFrame(SSEFrame)
 	OnJSON([]byte)
 	OnResponseHeaders(http.Header)
+	Identity() (sessionID, model string)
 	Finish(statusCode int, duration time.Duration) telemetry.TurnRecord
 }
 
@@ -39,6 +40,9 @@ type turnMeta struct {
 	toolPaths       []string
 	errSigs         []string
 	requestID       string
+	agentKey        string
+	agentWorkspace  string
+	agentParent     string
 	upstreamCostUSD float64
 	hasUpstreamCost bool
 }
@@ -130,6 +134,9 @@ func (m *turnMeta) toRecord(u tokenUsage, statusCode int, dur time.Duration) tel
 		SecretPatternHits: copyHits(m.secretHits),
 		IsReadOnly:        telemetry.IsReadOnlyTools(m.toolNames),
 		RawRequestID:      m.requestID,
+		AgentKey:          m.agentKey,
+		AgentWorkspace:    m.agentWorkspace,
+		AgentParent:       m.agentParent,
 	}
 	tr.CostUSD = config.CostUSD(m.model, u.input, u.cacheRead, u.cacheWrite, u.output)
 	tr.CostSource = "fallback"
@@ -139,6 +146,12 @@ func (m *turnMeta) toRecord(u tokenUsage, statusCode int, dur time.Duration) tel
 	if m.hasUpstreamCost {
 		tr.CostUSD = m.upstreamCostUSD
 		tr.CostSource = "upstream"
+	}
+	if baseline := config.BaselineModel(m.model); baseline != "" {
+		tr.BaselineModel = baseline
+		if baselineCost := config.CostUSD(baseline, u.input, u.cacheRead, u.cacheWrite, u.output); baselineCost > tr.CostUSD {
+			tr.SavedUSD = baselineCost - tr.CostUSD
+		}
 	}
 	return tr
 }
@@ -158,6 +171,19 @@ func sortedIntKeys[V any](m map[int]V) []int {
 	}
 	sort.Ints(keys)
 	return keys
+}
+
+// setAgentKey stamps the capture's tree position on a turn accumulator.
+func setAgentKey(acc turnAccumulator, key string) {
+	if key == "" {
+		return
+	}
+	switch a := acc.(type) {
+	case *anthropicAccumulator:
+		a.meta.agentKey = key
+	case *openaiAccumulator:
+		a.meta.agentKey = key
+	}
 }
 
 func isStreamRequest(body []byte) bool {

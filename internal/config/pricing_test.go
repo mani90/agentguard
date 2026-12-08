@@ -31,6 +31,47 @@ func TestClaudeSonnet5Pricing(t *testing.T) {
 	}
 }
 
+func TestContextWindow(t *testing.T) {
+	cases := []struct {
+		model string
+		want  int
+		ok    bool
+	}{
+		{"claude-sonnet-4-5", 200_000, true},
+		{"claude-haiku-4-5-20251001", 200_000, true},
+		{"gpt-4o-mini-2024-07-18", 128_000, true},
+		{"gpt-5.1", 400_000, true},
+		{"ollama/llama3", 131_072, true},
+		{"totally-unknown", 0, false},
+		{"", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := ContextWindow(tc.model)
+		if got != tc.want || ok != tc.ok {
+			t.Fatalf("ContextWindow(%q) = %d,%v; want %d,%v", tc.model, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestBaselineModel(t *testing.T) {
+	cases := map[string]string{
+		"claude-haiku-4-5":          "claude-sonnet-4",
+		"claude-3-5-haiku-20241022": "claude-sonnet-4",
+		"claude-3-haiku-20240307":   "claude-sonnet-4",
+		"gpt-4o-mini-2024-07-18":    "gpt-4o",
+		"o4-mini":                   "o3",
+		"claude-sonnet-4":           "",
+		"gpt-5":                     "",
+		"totally-unknown":           "",
+		"":                          "",
+	}
+	for model, want := range cases {
+		if got := BaselineModel(model); got != want {
+			t.Fatalf("BaselineModel(%q) = %q; want %q", model, got, want)
+		}
+	}
+}
+
 func TestCostUSD(t *testing.T) {
 	c := CostUSD("claude-sonnet-4", 1_000_000, 0, 0, 0)
 	if c < 2.99 || c > 3.01 {
@@ -53,7 +94,7 @@ func TestPricingIsDeterministicLongestPrefix(t *testing.T) {
 func TestLoadPricingFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "pricing.yaml")
-	data := []byte("test-model-zzz:\n  input: 1.5\n  output: 2.5\n  cache_read: 0.5\n  cache_write: 1.0\n")
+	data := []byte("test-model-zzz:\n  input: 1.5\n  output: 2.5\n  cache_read: 0.5\n  cache_write: 1.0\n  context: 64000\n")
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -61,8 +102,11 @@ func TestLoadPricingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, ok := LookupPricing("test-model-zzz")
-	if !ok || p.Input != 1.5 || p.CacheRead != 0.5 {
+	if !ok || p.Input != 1.5 || p.CacheRead != 0.5 || p.Context != 64000 {
 		t.Fatalf("pricing not merged: %+v ok=%v", p, ok)
+	}
+	if got, ok := ContextWindow("test-model-zzz"); !ok || got != 64000 {
+		t.Fatalf("context not merged: %d ok=%v", got, ok)
 	}
 	bad := filepath.Join(dir, "bad.yaml")
 	if err := os.WriteFile(bad, []byte("x:\n  input: -1\n"), 0o600); err != nil {
@@ -70,5 +114,23 @@ func TestLoadPricingFile(t *testing.T) {
 	}
 	if err := LoadPricingFile(bad); err == nil {
 		t.Fatal("negative prices must be rejected")
+	}
+	priceOnly := filepath.Join(dir, "price-only.yaml")
+	if err := os.WriteFile(priceOnly, []byte("test-model-zzz:\n  input: 1.6\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := LoadPricingFile(priceOnly); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = LookupPricing("test-model-zzz")
+	if p.Input != 1.6 || p.Context != 64000 {
+		t.Fatalf("price-only override lost the context window: %+v", p)
+	}
+	badContext := filepath.Join(dir, "bad-context.yaml")
+	if err := os.WriteFile(badContext, []byte("y:\n  input: 1\n  context: -1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := LoadPricingFile(badContext); err == nil {
+		t.Fatal("negative context windows must be rejected")
 	}
 }

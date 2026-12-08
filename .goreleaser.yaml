@@ -1,0 +1,195 @@
+# Release pipeline for agentguard.
+# Docs: https://goreleaser.com
+version: 2
+
+project_name: agentguard
+
+before:
+  hooks:
+    - go mod download
+
+builds:
+  # Primary build: shipped as tar.gz/zip archives.
+  - id: agentguard
+    main: ./cmd/agentguard
+    binary: agentguard
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X main.version={{ .Version }}
+      - -X main.commit={{ .ShortCommit }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+  # Identical build published as a raw binary so the npm wrapper can install
+  # it without depending on tar/zip tooling.
+  - id: agentguard-raw
+    main: ./cmd/agentguard
+    binary: agentguard
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X main.version={{ .Version }}
+      - -X main.commit={{ .ShortCommit }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: archives
+    ids:
+      - agentguard
+    formats:
+      - tar.gz
+    name_template: "agentguard_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+
+  - id: binaries
+    ids:
+      - agentguard-raw
+    formats:
+      - binary
+    name_template: "agentguard_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+sboms:
+  - id: archives
+    artifacts: archive
+  - id: packages
+    artifacts: package
+
+nfpms:
+  - id: packages
+    ids:
+      - agentguard
+    package_name: agentguard
+    vendor: agentguard contributors
+    homepage: https://github.com/mani90/agentguard
+    maintainer: Mani <mani90@users.noreply.github.com>
+    description: |
+      Localhost proxy, live monitor, and validation scorecard for AI coding
+      agents. Records sanitized turn metadata (never raw secrets) and reports
+      loop waste, routing savings, and secret-exposure indicators.
+    license: MIT
+    formats:
+      - deb
+      - rpm
+      - apk
+      - archlinux
+    bindir: /usr/bin
+    section: utils
+    priority: optional
+    contents:
+      - src: LICENSE
+        dst: /usr/share/licenses/agentguard/LICENSE
+      - src: README.md
+        dst: /usr/share/doc/agentguard/README.md
+
+changelog:
+  use: git
+  sort: asc
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\([^)]+\))?!?:.+$'
+      order: 0
+    - title: Bug fixes
+      regexp: '^.*?fix(\([^)]+\))?!?:.+$'
+      order: 1
+    - title: Performance
+      regexp: '^.*?perf(\([^)]+\))?!?:.+$'
+      order: 2
+    - title: Other changes
+      order: 999
+  filters:
+    exclude:
+      - '^docs(\([^)]+\))?:'
+      - '^test(\([^)]+\))?:'
+      - '^ci(\([^)]+\))?:'
+      - '^chore(\([^)]+\))?:'
+      - '^Merge pull request'
+      - '^Merge branch'
+
+release:
+  github:
+    owner: mani90
+    name: agentguard
+  # Monorepo tags such as `npm/v1.2.3` must not cut a root release.
+  preflight:
+    fail_on_error: true
+  name_template: "agentguard {{ .Tag }}"
+  draft: false
+  prerelease: auto
+  # Re-running a failed release uploads only what is missing.
+  mode: keep-existing
+  header: |
+    Localhost proxy, live monitor, and validation scorecard for AI coding agents.
+
+    ## Install
+
+    Homebrew (macOS and Linux):
+
+    ```bash
+    brew install mani90/tap/agentguard
+    ```
+
+    npm / npx (Node.js 18+):
+
+    ```bash
+    npx agentguard@{{ .Version }}
+    # or install it globally
+    npm install -g agentguard@{{ .Version }}
+    ```
+
+    Go:
+
+    ```bash
+    go install github.com/mani90/agentguard/cmd/agentguard@{{ .Tag }}
+    ```
+
+    Linux packages (`deb`, `rpm`, `apk`, Arch) and raw binaries are attached below.
+  footer: |
+    ## Verify
+
+    Every asset is covered by `checksums.txt`:
+
+    ```bash
+    sha256sum -c checksums.txt
+    ```
+
+    Build provenance is attested by GitHub Actions:
+
+    ```bash
+    gh attestation verify <downloaded-file> -R mani90/agentguard
+    ```
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+dist: dist

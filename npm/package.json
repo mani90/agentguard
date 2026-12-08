@@ -1,0 +1,50 @@
+{
+  "name": "agentguard",
+  "version": "0.0.0",
+  "description": "Localhost proxy, live monitor, and validation scorecard for AI coding agents",
+  "keywords": [
+    "ai",
+    "agents",
+    "llm",
+    "observability",
+    "cost",
+    "security",
+    "cli"
+  ],
+  "homepage": "https://github.com/mani90/agentguard#readme",
+  "bugs": {
+    "url": "https://github.com/mani90/agentguard/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mani90/agentguard.git"
+  },
+  "license": "MIT",
+  "author": "Mani (https://github.com/mani90)",
+  "bin": {
+    "agentguard": "bin/agentguard.js"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "scripts",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "postinstall": "node scripts/postinstall.js",
+    "test": "node --test test/platform.test.js test/checksums.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ]
+}

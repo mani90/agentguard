@@ -10,9 +10,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/epnmanikandan/agentguard/internal/config"
-	"github.com/epnmanikandan/agentguard/internal/proxy"
-	"github.com/epnmanikandan/agentguard/internal/validate"
+	"github.com/mani90/agentguard/internal/config"
+	"github.com/mani90/agentguard/internal/control"
+	"github.com/mani90/agentguard/internal/proxy"
+	"github.com/mani90/agentguard/internal/telemetry"
+	"github.com/mani90/agentguard/internal/validate"
 )
 
 func newValidateCmd() *cobra.Command {
@@ -52,11 +54,18 @@ to a JSONL file for later scoring. Fail-open is always enabled.`,
 			if err := cfg.Validate(); err != nil {
 				return err
 			}
-			if out == "" {
-				if err := cfg.EnsureDataDir(); err != nil {
-					return fmt.Errorf("create data dir: %w", err)
-				}
+			if err := cfg.EnsureDataDir(); err != nil {
+				return fmt.Errorf("create data dir: %w", err)
 			}
+			controlToken, err := control.LoadOrCreateToken(cfg.DataDir)
+			if err != nil {
+				return err
+			}
+			launchDir, _ := os.Getwd()
+			launchMeta := telemetry.ParseSessionMeta(os.Getenv("CLAUDE_CODE_SESSION_ID"))
+			launchMeta.Workspace = launchDir
+			agentKey := telemetry.MatchSession(
+				telemetry.ResolveAnchors([]telemetry.SessionMeta{launchMeta}, launchDir, recentTranscripts()), launchMeta.ID)
 
 			rec, err := validate.NewRecorder(cfg.JSONLPath)
 			if err != nil {
@@ -73,6 +82,9 @@ to a JSONL file for later scoring. Fail-open is always enabled.`,
 				AnthropicURL: cfg.AnthropicUpstreamURL,
 				OpenAIURL:    cfg.OpenAIUpstreamURL,
 				MaxBodyBytes: cfg.MaxBodyBytes,
+				Control:      control.NewRegistry(),
+				ControlToken: controlToken,
+				AgentKey:     agentKey,
 			})
 			runErr := srv.Run(ctx)
 			closeErr := rec.Close()
@@ -101,6 +113,7 @@ func printValidateStartup(w io.Writer, listenAddr, recordingPath, anthropicURL, 
 	cliField(w, "RECORDING", recordingPath, "37", 10, color)
 	cliField(w, "ANTHROPIC", anthropicURL, "37", 10, color)
 	cliField(w, "OPENAI", openaiURL, "37", 10, color)
+	cliField(w, "CONTROL", "http://"+listenAddr+control.Prefix, "37", 10, color)
 	failState, failCode := "enabled", "32"
 	if !failOpen {
 		failState, failCode = "disabled", "31;1"

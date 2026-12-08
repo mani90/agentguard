@@ -15,8 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/epnmanikandan/agentguard/internal/telemetry"
-	"github.com/epnmanikandan/agentguard/internal/validate"
+	"github.com/mani90/agentguard/internal/control"
+	"github.com/mani90/agentguard/internal/telemetry"
+	"github.com/mani90/agentguard/internal/validate"
 )
 
 type memRecorder struct {
@@ -419,4 +420,104 @@ func (c *chanRecorder) Record(r telemetry.TurnRecord) error {
 	}
 	c.ch <- r
 	return nil
+}
+
+func TestControlCancelsActiveStream(t *testing.T) {
+	started := make(chan struct{})
+	stopped := make(chan struct{})
+	var startOnce sync.Once
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		startOnce.Do(func() { close(started) })
+		<-r.Context().Done()
+		close(stopped)
+	}))
+	defer up.Close()
+
+	reg := control.NewRegistry()
+	s := NewServerWithOptions("127.0.0.1:0", nil, false, Options{
+		AnthropicURL: up.URL,
+		Control:      reg,
+		ControlToken: "test-token",
+	})
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	body, err := json.Marshal(map[string]any{
+		"model":  "claude-sonnet-4",
+		"stream": true,
+		"metadata": map[string]any{
+			"user_id": "{\"session_id\":\"sess-control\"}",
+		},
+		"messages": []map[string]any{{"role": "user", "content": "hi"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	requestDone := make(chan struct{})
+	go func() {
+		defer close(requestDone)
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/v1/messages", bytes.NewReader(body))
+		if err != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream stream did not start")
+	}
+
+	client, err := control.NewClient(ts.URL, "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		active, err := client.Active(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(active) == 1 {
+			if active[0].SessionID != "sess-control" {
+				t.Fatalf("session = %q", active[0].SessionID)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("request did not appear in the control registry")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	cancelled, err := client.Cancel(context.Background(), "sess-control")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cancelled != 1 {
+		t.Fatalf("cancelled = %d, want 1", cancelled)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream context was not cancelled")
+	}
+	select {
+	case <-requestDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("downstream request did not finish")
+	}
 }

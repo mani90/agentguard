@@ -2,11 +2,32 @@
 
 **Pure-Go localhost proxy + Validation Scorecard for AI coding agents.**
 
-[![CI](https://github.com/epnmanikandan/agentguard/actions/workflows/ci.yml/badge.svg)](https://github.com/epnmanikandan/agentguard/actions/workflows/ci.yml)
-[![Go Report Card](https://goreportcard.com/badge/github.com/epnmanikandan/agentguard)](https://goreportcard.com/report/github.com/epnmanikandan/agentguard)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<!-- release -->
+[![Release](https://img.shields.io/github/v/release/mani90/agentguard?sort=semver&logo=github)](https://github.com/mani90/agentguard/releases/latest)
+[![Release date](https://img.shields.io/github/release-date/mani90/agentguard)](https://github.com/mani90/agentguard/releases)
+[![Downloads](https://img.shields.io/github/downloads/mani90/agentguard/total)](https://github.com/mani90/agentguard/releases)
+[![Last commit](https://img.shields.io/github/last-commit/mani90/agentguard)](https://github.com/mani90/agentguard/commits/develop)
+[![Commit activity](https://img.shields.io/github/commit-activity/m/mani90/agentguard)](https://github.com/mani90/agentguard/pulse)
+
+<!-- build -->
+[![Release workflow](https://github.com/mani90/agentguard/actions/workflows/release.yml/badge.svg)](https://github.com/mani90/agentguard/actions/workflows/release.yml)
+[![CI](https://github.com/mani90/agentguard/actions/workflows/ci.yml/badge.svg)](https://github.com/mani90/agentguard/actions/workflows/ci.yml)
+[![Go Report Card](https://goreportcard.com/badge/github.com/mani90/agentguard)](https://goreportcard.com/report/github.com/mani90/agentguard)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/mani90/agentguard/badge)](https://scorecard.dev/viewer/?uri=github.com/mani90/agentguard)
+
+<!-- distribution -->
+[![Homebrew](https://img.shields.io/badge/Homebrew-mani90%2Ftap-FBB040?logo=homebrew&logoColor=black)](https://github.com/mani90/homebrew-tap)
+[![npm](https://img.shields.io/npm/v/agentguard?logo=npm)](https://www.npmjs.com/package/agentguard)
+[![npm downloads](https://img.shields.io/npm/dm/agentguard?logo=npm)](https://www.npmjs.com/package/agentguard)
+[![Go version](https://img.shields.io/github/go-mod/go-version/mani90/agentguard?logo=go)](go.mod)
+[![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-blueviolet)](https://github.com/mani90/agentguard/releases)
+[![Architectures](https://img.shields.io/badge/arch-amd64%20%7C%20arm64-informational)](https://github.com/mani90/agentguard/releases)
+[![Packages](https://img.shields.io/badge/packages-deb%20%7C%20rpm%20%7C%20apk%20%7C%20arch-red)](https://github.com/mani90/agentguard/releases)
+
 [![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go)](https://go.dev/)
-[![CGO](https://img.shields.io/badge/CGO-disabled-success)](https://github.com/epnmanikandan/agentguard)
+[![CGO](https://img.shields.io/badge/CGO-disabled-success)](https://github.com/mani90/agentguard)
+[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-yellow.svg)](https://conventionalcommits.org)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 > Phase 0 — **Idea Validation & Shadow Profiler**  
 > Measure real loop waste, over-provisioned frontier calls, and secret-exposure events *before* building the full TUI, circuit-breaker, or enterprise firewall.
@@ -26,11 +47,39 @@ These behaviors cost real money and create real security exposure.
 
 ---
 
+## Install
+
+Homebrew (macOS and Linux):
+
+```bash
+brew install mani90/tap/agentguard
+```
+
+npm / npx (Node.js 18+):
+
+```bash
+npx agentguard --help
+# or install it globally
+npm install -g agentguard
+```
+
+Go 1.22+ (binary lands in `$(go env GOPATH)/bin`):
+
+```bash
+go install github.com/mani90/agentguard/cmd/agentguard@latest
+```
+
+Linux packages: download the `.deb`, `.rpm`, `.apk`, or `.pkg.tar.zst` for your architecture from the [latest release](https://github.com/mani90/agentguard/releases/latest).
+
+Prebuilt archives and raw binaries for macOS, Linux, and Windows (amd64 and arm64) live on the [releases page](https://github.com/mani90/agentguard/releases). Release assets are checksummed in `checksums.txt`, ship with SPDX SBOMs, and carry build provenance you can verify with `gh attestation verify <file> -R mani90/agentguard`.
+
+---
+
 ## Quick start
 
 ```bash
 # Build (pure Go, static binary)
-git clone https://github.com/epnmanikandan/agentguard.git
+git clone https://github.com/mani90/agentguard.git
 cd agentguard
 make build
 # → bin/agentguard
@@ -78,6 +127,8 @@ Claude's auth header is forwarded to the configured upstream. Alternatively, set
 
 When OmniRoute returns `X-OmniRoute-Response-Cost`, agentguard records that per-request gateway estimate (including routing aliases) instead of applying a generic local rate. Otherwise it uses the built-in/custom pricing table; unknown models are flagged and use the documented fallback. OmniRoute reports zero for both free and unpriced models, so an unknown model with a zero header remains flagged for review.
 
+Built-in pricing entries also carry each model's context window (200k for Claude, 128k–400k for OpenAI tiers, 128k for Ollama). A custom pricing file may set `context: 200000` per model; windows that are not configured are reported as unavailable rather than guessed.
+
 ---
 
 ## Commands
@@ -85,11 +136,34 @@ When OmniRoute returns `X-OmniRoute-Response-Cost`, agentguard records that per-
 | Command | Description |
 |---------|-------------|
 | `agentguard validate` | Start passive HTTP/SSE proxy on `127.0.0.1:4000` |
-| `agentguard top` | Live monitor of captured sessions, spend, burn rate, and loop signals |
+| `agentguard top` | Live monitor of captured sessions, spend, burn rate, loop signals, context pressure, and estimated routing savings |
+| `agentguard tree` | Reconstruct the parent/child agent tree behind a trace |
 | `agentguard report` | Analyze traces → Validation Scorecard |
 | `agentguard version` | Print version & build info |
 
-`agentguard top` tails the sanitized JSONL trace (start `validate` first), refreshing every second by default. It shows normalized session spend (including legacy serialized Claude session IDs), observed spend rate over the trailing 60 seconds, token/cache totals, last known tool and error, secret-pattern hit counts, and repeated tool/error loop risk, from up to 5,000 recent turns. Pattern counts are indicators for review, not confirmation that a secret was exposed. Use `--once` for a single snapshot, `--file PATH` to select a trace, and `--interval 500ms` to change the refresh cadence. `--interactive` enables a color-accented session inspector: press `j`/`k` to move, a session number to select it, `m` to sort by spend, and `q` to exit immediately when running in a terminal. With piped input, enter each command on its own line. ANSI colors are used only for terminal output and can be disabled with `NO_COLOR` (or `TERM=dumb`). It does not stop agent streams. Parent/child correlation, context pressure, and a full-screen TUI are not implemented.
+`agentguard top` tails the sanitized JSONL trace (start `validate` first), refreshing every second by default. It shows normalized session spend (including legacy serialized Claude session IDs), observed spend rate over the trailing 60 seconds, token/cache totals, last known tool and error, secret-pattern hit counts, repeated tool/error loop risk, live context pressure, and estimated routing savings, from up to 5,000 recent turns. Context pressure is the latest turn's prompt tokens (including cache reads and writes) plus output tokens against the model's window (high at 75%, critical at 90%); routing savings price cheaper-tier turns (Haiku, GPT-4o mini, o4-mini) against the frontier model they displace, and are labelled as estimates until Phase 2's router records explicit decisions. A model without a known window still shows its token count, without a percentage. Pattern counts are indicators for review, not confirmation that a secret was exposed. Use `--once` for a single snapshot, `--file PATH` to select a trace, and `--interval 500ms` to change the refresh cadence.
+
+`--interactive` opens a full-screen console when both stdin and stdout are terminals: a live session table beside an inspector pane, with `j`/`k` (or arrows) to move, `g`/`G` for first/last, `1`–`9` to jump to a row, `m` to sort by spend, `t` to show or hide the agent tree, `p` to pause refresh, `r` to reload the trace, `K` to cancel the selected session's live stream, and `q` (or `Ctrl-C`) to exit. Refreshes are incremental, so only newly appended trace lines are parsed. With piped input the navigation keys (`j`/`k`, digits, `m`, `t`, `q`) work as line commands, one per line.
+
+`K` talks to the proxy's loopback control plane. `validate` writes an owner-only `control.token` into the data directory and serves two authenticated routes on the proxy listener:
+
+| Route | Description |
+|-------|-------------|
+| `GET /__agentguard/control/active` | In-flight requests with their normalized session ID, model, and start time |
+| `POST /__agentguard/control/cancel?session=ID` | Cancels every in-flight request for that session and returns how many were stopped |
+
+Send the token in `X-Agentguard-Token` or `Authorization: Bearer <token>`; requests without it get `401`. A cancelled turn is recorded with the error signature `stream cancelled by agentguard`. Use `--control URL` when the proxy listens on a non-default address.
+
+ANSI colors are used only for terminal output and can be disabled with `NO_COLOR` (or `TERM=dumb`). Detailed loop sub-scores and navigable findings are not implemented yet.
+
+### Agent tree
+
+`agentguard tree` (and the `AGENT TREE` pane in `top --interactive`) reconstructs which agent fanned out which sub-agent. Two signals are combined:
+
+- **Captured metadata.** When the harness sends serialized `metadata.user_id`/`prompt_cache_key` JSON, the proxy records `agent_workspace` and `agent_parent` on each turn, so sibling agents in different working directories stay distinct and an explicit parent link is honoured.
+- **Claude Code transcripts.** Sub-agent transcripts at `~/.claude/projects/<project>/<session>/subagents/agent-<id>.jsonl` are read (newest 200) and attached as children of the session that wrote them. Transcripts from unrelated sessions are ignored, and an agent that has not issued its own request yet still appears in the tree.
+
+Sessions with no evidence stay under the launch directory, or are grouped as `unanchored` when nothing correlates. `agentguard tree --json` emits the same hierarchy for scripts.
 
 ### `validate` flags
 
@@ -142,7 +216,7 @@ Sections separate capture totals, waste/routing/security findings, and the Go/No
 | Phase | Name | Status |
 |-------|------|--------|
 | **0** | Idea Validation & Shadow Profiler (`validate` + `report`) | **Implemented** |
-| 1 | Live Monitor (`agentguard top`, JSONL snapshot/tail and `--interactive` session inspector) | In progress — session monitor and inspector implemented; tree/context/full-screen TUI planned |
+| 1 | Live Monitor (`agentguard top` with full-screen TUI, stream termination) | In progress — monitor, TUI, stream kill, agent tree, context pressure, and routing savings implemented; loop sub-scores pending |
 | 2 | Semantic Loop Circuit-Breaker & Router (`token-fuse`) | Specified |
 | 3 | Zero-Trust Credential & Egress Firewall (`agent-gate`) | Specified |
 
@@ -182,4 +256,4 @@ If you publish a scorecard (HN, Reddit, X, Discussions), link it back — real n
 
 ## License
 
-[MIT](LICENSE) © 2026 Mani (epnmanikandan) and contributors
+[MIT](LICENSE) © 2026 Mani and contributors

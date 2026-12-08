@@ -1,96 +1,303 @@
 name: Release
 
+# Builds and publishes agentguard for a tag.
+#
+# Channels:
+#   - GitHub Releases: archives, raw binaries, deb/rpm/apk/Arch packages,
+#     checksums, SBOMs, and build provenance attestations.
+#   - Homebrew: updates the tap for stable tags.
+#   - npm: publishes the `agentguard` wrapper so `npx agentguard` works.
+#
+# Required repository secrets:
+#   HOMEBREW_TAP_TOKEN  Fine-grained PAT with contents:write on the tap
+#                       repository. The tap (mani90/homebrew-tap) must exist.
+#   NPM_TOKEN           npm automation token that can publish `agentguard`.
+#
+# Tags must look like v1.2.3 or v1.2.3-rc.1. Prereleases are published to
+# npm under the `next` dist-tag and skip the Homebrew tap.
+
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release (for example v0.2.0)"
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build & Release
+  meta:
+    name: Validate tag
     runs-on: ubuntu-latest
-
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.22"
-          cache: true
-
-      - name: Extract version
-        id: ver
-        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_OUTPUT
-
-      - name: Build binaries
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - name: Resolve tag and version
+        id: meta
         env:
-          VERSION: ${{ steps.ver.outputs.VERSION }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          mkdir -p dist
-          COMMIT=$(git rev-parse --short HEAD)
-          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}"
+          set -euo pipefail
 
-          # Linux amd64
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="$LDFLAGS" \
-            -o dist/agentguard_${VERSION}_linux_amd64 ./cmd/agentguard
+          tag="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tags must look like v1.2.3 or v1.2.3-rc.1 (got '$tag')."
+            exit 1
+          fi
 
-          # Linux arm64
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="$LDFLAGS" \
-            -o dist/agentguard_${VERSION}_linux_arm64 ./cmd/agentguard
+          version="${tag#v}"
+          prerelease=false
+          if [[ "$version" == *-* ]]; then
+            prerelease=true
+          fi
 
-          # macOS amd64
-          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags="$LDFLAGS" \
-            -o dist/agentguard_${VERSION}_darwin_amd64 ./cmd/agentguard
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
 
-          # macOS arm64 (Apple Silicon)
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="$LDFLAGS" \
-            -o dist/agentguard_${VERSION}_darwin_arm64 ./cmd/agentguard
+          echo "Releasing $tag (version $version, prerelease: $prerelease)"
 
-          # Windows amd64
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="$LDFLAGS" \
-            -o dist/agentguard_${VERSION}_windows_amd64.exe ./cmd/agentguard
-
-          # Checksums
-          cd dist
-          sha256sum * > checksums.txt
-          cat checksums.txt
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+  test:
+    name: Test
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
         with:
-          name: agentguard v${{ steps.ver.outputs.VERSION }}
-          body: |
-            ## agentguard v${{ steps.ver.outputs.VERSION }} (Phase 0)
+          ref: ${{ needs.meta.outputs.tag }}
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check formatting
+        run: |
+          set -euo pipefail
 
-            Pure-Go localhost proxy + Validation Scorecard for AI coding agents.
+          unformatted="$(gofmt -l ./cmd ./internal)"
+          if [[ -n "$unformatted" ]]; then
+            echo "::error::These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Vet
+        run: CGO_ENABLED=0 go vet ./...
+      - name: Test
+        run: CGO_ENABLED=0 go test -count=1 ./...
+      - name: Race detector
+        run: CGO_ENABLED=1 go test -race -count=1 ./...
 
-            ### Install
-
-            Download the binary for your platform, make it executable, and run:
-
-            ```bash
-            chmod +x agentguard_*
-            ./agentguard_* version
-            ./agentguard_* report --file testdata/sample_validation.jsonl
-            ```
-
-            Or build from source:
-
-            ```bash
-            CGO_ENABLED=0 go install github.com/epnmanikandan/agentguard/cmd/agentguard@v${{ steps.ver.outputs.VERSION }}
-            ```
-
-            See [README](https://github.com/epnmanikandan/agentguard#readme) for full usage.
-          files: |
-            dist/*
-          draft: false
-          prerelease: false
+  release:
+    name: GitHub release
+    needs: [meta, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install syft
+        uses: anchore/sbom-action/download-syft@v0
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: dist/checksums.txt
+
+  homebrew:
+    name: Homebrew tap
+    needs: [meta, release]
+    if: ${{ needs.meta.outputs.prerelease == 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: homebrew-tap
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+          persist-credentials: false
+      - name: Download checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+
+          gh release download "$TAG" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pattern checksums.txt \
+            --dir "${RUNNER_TEMP}"
+      - name: Generate formula
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          scripts/update-homebrew-formula.sh \
+            "$VERSION" \
+            "${RUNNER_TEMP}/checksums.txt" \
+            "${RUNNER_TEMP}/agentguard.rb" \
+            "$REPO"
+          ruby -c "${RUNNER_TEMP}/agentguard.rb"
+      - name: Push formula to the tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_REPO: mani90/homebrew-tap
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::error::HOMEBREW_TAP_TOKEN is not set; create it and rerun this job."
+            exit 1
+          fi
+
+          if ! gh repo view "$TAP_REPO" >/dev/null 2>&1; then
+            echo "::error::The tap repository $TAP_REPO does not exist or HOMEBREW_TAP_TOKEN cannot access it."
+            exit 1
+          fi
+
+          gh auth setup-git
+
+          tap_dir="${RUNNER_TEMP}/homebrew-tap"
+          rm -rf "$tap_dir"
+          git clone --depth 1 "https://github.com/${TAP_REPO}.git" "$tap_dir"
+
+          mkdir -p "${tap_dir}/Formula"
+          cp "${RUNNER_TEMP}/agentguard.rb" "${tap_dir}/Formula/agentguard.rb"
+
+          cd "$tap_dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [[ -z "$(git status --porcelain -- Formula/agentguard.rb)" ]]; then
+            echo "::notice::Homebrew formula is already up to date."
+            exit 0
+          fi
+
+          git add Formula/agentguard.rb
+          git commit -m "agentguard ${VERSION}"
+          git push
+
+  npm:
+    name: npm (npx)
+    needs: [meta, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: npm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+      - name: Test the wrapper
+        run: npm test --silent
+      - name: Set the package version
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: npm pkg set version="$VERSION"
+      - name: Pack and smoke-test
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          package_dir="$PWD"
+          tarball="$(npm pack --silent | tail -n 1)"
+          echo "Packaged $tarball"
+
+          install_dir="$(mktemp -d)"
+          cd "$install_dir"
+          npm init --yes >/dev/null
+          npm install --no-audit --no-fund --loglevel=error "${package_dir}/${tarball}"
+
+          output="$(AGENTGUARD_QUIET=1 ./node_modules/.bin/agentguard version)"
+          printf '%s\n' "$output"
+          if ! grep -qF "$VERSION" <<<"$output"; then
+            echo "::error::The installed wrapper reported an unexpected version."
+            exit 1
+          fi
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
+            echo "::error::NPM_TOKEN is not set; create it and rerun this job."
+            exit 1
+          fi
+
+          dist_tag="latest"
+          if [[ "$VERSION" == *-* ]]; then
+            dist_tag="next"
+          fi
+
+          if npm view "agentguard@${VERSION}" version >/dev/null 2>&1; then
+            echo "::notice::agentguard@${VERSION} is already published; skipping."
+            exit 0
+          fi
+
+          npm publish --provenance --access public --tag "$dist_tag"

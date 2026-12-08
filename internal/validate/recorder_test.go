@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/epnmanikandan/agentguard/internal/telemetry"
+	"github.com/mani90/agentguard/internal/telemetry"
 )
 
 func TestRecorderConcurrentDrainAndPermissions(t *testing.T) {

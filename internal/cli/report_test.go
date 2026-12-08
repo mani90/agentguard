@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/epnmanikandan/agentguard/internal/validate"
+	"github.com/mani90/agentguard/internal/validate"
 )
 
 func TestPrintScorecardJSON(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/epnmanikandan/agentguard/internal/cli"
+	"github.com/mani90/agentguard/internal/cli"
 )
 
 var (

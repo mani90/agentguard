@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security vulnerability
-    url: https://github.com/epnmanikandan/agentguard/security/advisories/new
+    url: https://github.com/mani90/agentguard/security/advisories/new
     about: Please report security issues privately (see SECURITY.md)
   - name: Discussion / questions
-    url: https://github.com/epnmanikandan/agentguard/discussions
+    url: https://github.com/mani90/agentguard/discussions
     about: Ask questions or share Validation Scorecards

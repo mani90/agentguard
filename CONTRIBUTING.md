@@ -5,7 +5,7 @@ Thanks for your interest in improving agentguard. This project is intentionally 
 ## Development setup
 
 ```bash
-git clone https://github.com/epnmanikandan/agentguard.git
+git clone https://github.com/mani90/agentguard.git
 cd agentguard
 go mod download
 make test
@@ -54,6 +54,46 @@ Requirements:
 - Prefer clarity over cleverness
 - Comments explain *why*, not *what*
 - Exported identifiers need doc comments
+
+## Releasing
+
+Releases are cut by [`.github/workflows/release.yml`](.github/workflows/release.yml) from a tag:
+
+```bash
+git tag v0.2.0            # or v0.2.0-rc.1 for a prerelease
+git push origin v0.2.0
+```
+
+Tags must match `vMAJOR.MINOR.PATCH` (an optional `-prerelease` suffix is allowed). The workflow refuses anything else, runs the test suite, and then publishes, in order:
+
+1. **GitHub Release** via GoReleaser (`.goreleaser.yaml`) — tar.gz/zip archives, raw binaries for the npm wrapper, `deb`/`rpm`/`apk`/Arch packages, `checksums.txt`, SPDX SBOMs, and signed build provenance. The notes embed the install commands and verification steps.
+2. **Homebrew** (`mani90/homebrew-tap`) — only for stable tags. `scripts/update-homebrew-formula.sh` regenerates `Formula/agentguard.rb` from `checksums.txt`.
+3. **npm** (`agentguard`, so `npx agentguard` works) — the wrapper in [`npm/`](npm/) is versioned from the tag and published with provenance. Prereleases go to the `next` dist-tag; stable releases to `latest`.
+
+Already-published npm versions are skipped and the Homebrew formula is only committed when it changes, so a failed job can be retried safely. Use **Run workflow** with an existing tag to re-drive the pipeline for that tag.
+
+### One-time setup
+
+- Create the tap repository `mani90/homebrew-tap` (public, with a `Formula/` directory or none — the workflow creates it).
+- Claim the npm package name `agentguard` from the publishing account (2FA enabled).
+- Add repository secrets:
+
+  | Secret | Purpose |
+  | --- | --- |
+  | `HOMEBREW_TAP_TOKEN` | Fine-grained PAT with `Contents: Read and write` on the tap repository only; it pushes the formula. |
+  | `NPM_TOKEN` | npm automation token for the `agentguard` package (npmjs.com → Access Tokens). |
+
+  `GITHUB_TOKEN` (provided by Actions) covers the GitHub release and attestations; no extra token is needed there.
+
+### Previewing a release locally
+
+```bash
+goreleaser check
+goreleaser release --snapshot --clean --skip=publish   # writes ./dist
+npm --prefix npm test
+```
+
+---
 
 ## Reporting security issues
 

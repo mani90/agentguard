@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/epnmanikandan/agentguard/internal/config"
-	"github.com/epnmanikandan/agentguard/internal/validate"
+	"github.com/mani90/agentguard/internal/config"
+	"github.com/mani90/agentguard/internal/validate"
 )
 
 func newReportCmd() *cobra.Command {

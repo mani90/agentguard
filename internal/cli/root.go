@@ -24,6 +24,7 @@ secret-exposure events before building later phases.`,
 
 	root.AddCommand(newValidateCmd())
 	root.AddCommand(newTopCmd())
+	root.AddCommand(newTreeCmd())
 	root.AddCommand(newReportCmd())
 	root.AddCommand(newVersionCmd(version, commit))
 

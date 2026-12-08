@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/epnmanikandan/agentguard/internal/config"
-	"github.com/epnmanikandan/agentguard/internal/telemetry"
+	"github.com/mani90/agentguard/internal/config"
+	"github.com/mani90/agentguard/internal/telemetry"
 )
 
 // Scorecard is the offline Phase 0 validation output.

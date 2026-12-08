@@ -35,6 +35,7 @@ func TestValidateStartupOutput(t *testing.T) {
 		"RECORDING   /tmp/validation.jsonl",
 		"ANTHROPIC   https://api.anthropic.com",
 		"OPENAI      https://api.openai.com/v1",
+		"CONTROL     http://127.0.0.1:4000/__agentguard/control",
 		"FAIL-OPEN   enabled",
 		"● Ready.  Press Ctrl-C to stop.",
 	} {

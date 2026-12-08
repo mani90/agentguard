@@ -45,11 +45,12 @@ Prove with hard numbers that preventable loop waste, frontier over-provisioning,
 - Surface live cost, context pressure, and loop risk
 
 ### Planned work
-- [ ] `internal/tree` — correlate parent/child agents using trace metadata and temporal fork window (session grouping is implemented; parent/child metadata is not yet captured)
+- [x] `internal/tree` — correlate parent/child agents from captured `agent_workspace`/`agent_parent` metadata and Claude Code `subagents/agent-*.jsonl` transcripts; rendered by `agentguard tree` (text/JSON), `top --once`, and the `t`-toggled `AGENT TREE` pane in the interactive TUI
 - [x] `internal/monitor` + `agentguard top` — standard-library live JSONL tail with normalized session IDs (including legacy serialized Claude metadata), session spend, observed 60 s burn rate, last known tool, and repeated tool/error loop risk; `--once` supports snapshots
-- [ ] Interactive full-screen TUI and live mode controls; `--interactive` line-command session inspector with navigation and spend sorting is implemented (q exits the monitor only; no stream-kill action)
-- [ ] Context pressure and dollars-saved metrics (require context limits and routing outcomes not currently recorded)
+- [x] Interactive full-screen TUI (Bubble Tea alt-screen) with live session table, inspector pane, sort/pause/reload controls, and `K` stream kill through the proxy control plane; piped input still falls back to the line-command inspector
+- [x] Context pressure and dollars-saved metrics — pricing entries carry per-model context windows; `top` reports each session's latest prompt+output usage against its window, the worst-session pressure, and the counterfactual saving from cheaper-tier turns; turns record `baseline_model` and `saved_usd` so Phase 2's router can replace the estimate with explicit routing outcomes
 - [x] Plain-text session inspector fields: token/cache totals, secret-pattern hit counts, and last captured error signature
+- [x] Stream termination — authenticated loopback control plane on the proxy (`/__agentguard/control/active`, `/__agentguard/control/cancel`) that cancels the in-flight upstream request by normalised session ID; owner-only `control.token` in the data directory
 - [ ] Interactive inspector pane with detailed loop sub-scores and navigable security/error events
 
 ### Success criteria
@@ -57,7 +58,7 @@ Prove with hard numbers that preventable loop waste, frontier over-provisioning,
 - < 1 ms added latency on the data plane
 - Usable on a typical laptop without noticeable CPU/memory impact
 
-**Status:** In progress — first live monitor slice is implemented; session correlation, context pressure, and interactive TUI remain.
+**Status:** In progress — live monitor, full-screen TUI, stream termination, the parent/child agent tree, context pressure, and dollars-saved estimates are implemented; detailed loop sub-scores and navigable findings remain.
 
 ---
 
