@@ -17,8 +17,8 @@
 
 <!-- distribution -->
 [![Homebrew](https://img.shields.io/badge/Homebrew-mani90%2Ftap-FBB040?logo=homebrew&logoColor=black)](https://github.com/mani90/homebrew-tap)
-[![npm](https://img.shields.io/npm/v/@mani90/agentguard?logo=npm)](https://www.npmjs.com/package/@mani90/agentguard)
-[![npm downloads](https://img.shields.io/npm/dm/@mani90/agentguard?logo=npm)](https://www.npmjs.com/package/@mani90/agentguard)
+[![npm](https://img.shields.io/npm/v/@manik90/agentguard?logo=npm)](https://www.npmjs.com/package/@manik90/agentguard)
+[![npm downloads](https://img.shields.io/npm/dm/@manik90/agentguard?logo=npm)](https://www.npmjs.com/package/@manik90/agentguard)
 [![Go version](https://img.shields.io/github/go-mod/go-version/mani90/agentguard?logo=go)](go.mod)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-blueviolet)](https://github.com/mani90/agentguard/releases)
 [![Architectures](https://img.shields.io/badge/arch-amd64%20%7C%20arm64-informational)](https://github.com/mani90/agentguard/releases)
@@ -58,9 +58,9 @@ brew install mani90/tap/agentguard
 npm / npx (Node.js 18+):
 
 ```bash
-npx @mani90/agentguard --help
+npx @manik90/agentguard --help
 # or install it globally
-npm install -g @mani90/agentguard
+npm install -g @manik90/agentguard
 ```
 
 Go 1.22+ (binary lands in `$(go env GOPATH)/bin`):

@@ -6,15 +6,15 @@ name: Release
 #   - GitHub Releases: archives, raw binaries, deb/rpm/apk/Arch packages,
 #     checksums, SBOMs, and build provenance attestations.
 #   - Homebrew: updates the tap for stable tags.
-#   - npm: publishes the `@mani90/agentguard` wrapper so
-#     `npx @mani90/agentguard` works. The name is scoped because npm rejects
+#   - npm: publishes the `@manik90/agentguard` wrapper so
+#     `npx @manik90/agentguard` works. The name is scoped because npm rejects
 #     `agentguard` as too similar to the existing `agent-guard` package.
 #
 # Required repository secrets:
 #   HOMEBREW_TAP_TOKEN  Fine-grained PAT with contents:write on the tap
 #                       repository. The tap (mani90/homebrew-tap) must exist.
 #   NPM_TOKEN           npm automation token that can publish
-#                       `@mani90/agentguard`. It must belong to the account or
+#                       `@manik90/agentguard`. It must belong to the account or
 #                       organization that owns the scope.
 #
 # Tags must look like v1.2.3 or v1.2.3-rc.1. Prereleases are published to
@@ -296,7 +296,7 @@ jobs:
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_PACKAGE: "@mani90/agentguard"
+          NPM_PACKAGE: "@manik90/agentguard"
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
