@@ -112,6 +112,7 @@ jobs:
 
   release:
     name: GitHub release
+    mode: keep-existing
     needs: [meta, test]
     runs-on: ubuntu-latest
     timeout-minutes: 30
