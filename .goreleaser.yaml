@@ -146,10 +146,6 @@ release:
   name_template: "agentguard {{ .Tag }}"
   draft: false
   prerelease: auto
-  # Re-running a failed release keeps assets that are already published.
-  # The value is case-sensitive; anything else silently falls back to
-  # GoReleaser's default policy, which fails on duplicate asset names.
-  mode: keep-existing
   header: |
     Localhost proxy, live monitor, and validation scorecard for AI coding agents.
 
