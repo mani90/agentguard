@@ -7,7 +7,7 @@ Progressive modes on the same binary:
 | Mode | Command | Capability |
 |------|---------|------------|
 | **VALIDATE** | `agentguard validate` + `report` | Passive measurement & empirical proof |
-| **OBSERVE** | `agentguard top` | Session-level JSONL monitor + observed burn rate (tree/TUI planned) |
+| **OBSERVE** | `agentguard top` | Session-level JSONL monitor, observed burn rate, agent tree, TUI inspector |
 | **GUARD** | `agentguard guard` | Semantic loop circuit-breaker + KV-safe router |
 | **ENFORCE** | `agentguard enforce` | Zero-trust secret scrubber + egress/tool policy + audit |
 
