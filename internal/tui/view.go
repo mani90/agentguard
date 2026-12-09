@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/mani90/agentguard/internal/monitor"
 	"github.com/mani90/agentguard/internal/tree"
 )
 
@@ -203,6 +204,7 @@ func (m Model) keyLine(t theme) string {
 	return t.dim("NAVIGATE") + "  " + t.accent("j/k") + " " + t.dim("move") +
 		"  " + t.accent("1–9") + " " + t.dim("select") +
 		"  " + t.accent("m") + " " + t.dim("sort") +
+		"  " + t.accent("⏎") + " " + t.dim("events") +
 		"  " + t.accent("p") + " " + t.dim("pause") +
 		"  " + t.accent("r") + " " + t.dim("refresh") +
 		treeKey +
@@ -372,11 +374,8 @@ func (m Model) rightPane(width, height int, rows []Row, t theme) []string {
 		t.bold(truncate(row.ID, width-2)),
 		m.field("MODEL", truncate(row.Model, width-14), t),
 		m.field("STATE", stateStyle(state), t),
-		m.field("TURNS", t.bold(itoa(row.Turns)), t),
-		m.field("SPEND", t.good(fmt.Sprintf("$%.4f", row.CostUSD)), t),
-		m.field("ACTIVE", t.accent(itoa(row.Active)), t),
-		"",
-		m.field("TOKENS", t.dim("in ")+formatCount(row.Input)+t.dim("  cache ")+formatCount(row.CacheRead)+t.dim("  out ")+formatCount(row.Output), t),
+		m.field("TURNS", t.bold(itoa(row.Turns))+"  "+t.dim("active")+" "+t.accent(itoa(row.Active)), t),
+		m.field("SPEND", t.good(fmt.Sprintf("$%.4f", row.CostUSD))+"  "+t.dim("saved")+" "+savedValueOf(row, t), t),
 	)
 	contextValue := t.dim("unavailable (limit unknown)")
 	if row.ContextLimit <= 0 && row.ContextTokens > 0 {
@@ -393,39 +392,129 @@ func (m Model) rightPane(width, height int, rows []Row, t theme) []string {
 			contextValue = t.good(text)
 		}
 	}
-	savedValue := t.dim("$0.0000")
-	if row.SavedUSD > 0 {
-		savedValue = t.good(fmt.Sprintf("$%.4f", row.SavedUSD)) + t.dim(" est.")
-	}
-	lines = append(lines,
-		m.field("CACHE", t.dim("read ")+formatCount(row.CacheRead)+t.dim("  write ")+formatCount(row.CacheWrite), t),
-		m.field("CONTEXT", contextValue, t),
-		m.field("SAVED", savedValue, t),
-	)
 	security := t.good("none")
 	if row.SecretHits > 0 {
 		security = t.warn(fmt.Sprintf("%d pattern hit(s)", row.SecretHits))
 	}
-	lines = append(lines, m.field("SECURITY", security, t))
 	lastError := t.dim("none")
 	if row.LastError != "" {
 		lastError = t.bad(truncate(row.LastError, width-14))
 	}
 	lastSeen := m.field("LAST SEEN", t.dim(row.LastSeen.Format("15:04:05")), t)
-	lines = append(lines, m.field("LAST ERROR", lastError, t), lastSeen)
-	if row.Active > 0 {
-		lines = append(lines, "", t.warn("K cancels this live stream"))
-	}
-	// Context and savings are the newest detail rows, so repeat them (and the
-	// timestamp that dates them) when a short pane would otherwise clip them.
+	contextLine := m.field("CONTEXT", contextValue, t)
+	lines = append(lines,
+		lastSeen,
+		m.field("TOKENS", t.dim("in ")+formatCount(row.Input)+
+			t.dim("  cache ")+formatCount(row.CacheRead)+"/"+formatCount(row.CacheWrite)+
+			t.dim("  out ")+formatCount(row.Output), t),
+		contextLine,
+		m.field("SECURITY", security, t),
+	)
+
+	// A short pane (the tree halves the inspector) keeps the headline fields
+	// and restores context pressure when the rest is clipped away.
 	if len(lines) > height {
 		keep := height - 2
 		if keep < 0 {
 			keep = 0
 		}
-		lines = append(clipLines(lines, keep), m.field("CONTEXT", contextValue, t), lastSeen)
+		lines = clipLines(lines, keep)
+		if !containsLine(lines, contextLine) {
+			lines = append(lines, contextLine)
+		}
+		if !containsLine(lines, lastSeen) {
+			lines = append(lines, lastSeen)
+		}
+		return clipLines(lines, height)
+	}
+
+	// The loop verdict and the sub-scores behind it are the pane's headline.
+	lines = append(lines, m.field("LOOP", t.bold(row.Loop.Summary()), t))
+	details := row.Loop.Details()
+	if m.focus == focusFindings && height-len(lines) < 4 {
+		// Browsing needs the room for the selected row and its detail line.
+		details = nil
+	}
+	if len(details) > 0 && len(lines) < height {
+		lines = append(lines, "  "+t.dim(truncate(strings.Join(details, " · "), width-2)))
+	}
+	// The newest error is already an ERROR row below, so the field only shows
+	// when no event list is there to carry it.
+	if len(row.Findings) == 0 && row.LastError != "" && len(lines) < height {
+		lines = append(lines, m.field("LAST ERROR", lastError, t))
+	}
+
+	// Findings are newest first and navigable; the focused row expands to a
+	// wrapped detail line. A lone leftover line is not worth a title.
+	if findings := m.selectedFindings(); len(findings) > 0 && len(lines)+2 <= height {
+		lines = append(lines, m.findingsLines(width, height-len(lines), findings, t)...)
+	}
+	if row.Active > 0 && len(lines) < height {
+		lines = append(lines, t.warn("K cancels this live stream"))
 	}
 	return clipLines(lines, height)
+}
+
+// containsLine reports whether an identical rendered line is already present.
+func containsLine(lines []string, want string) bool {
+	for _, line := range lines {
+		if line == want {
+			return true
+		}
+	}
+	return false
+}
+
+// savedValueOf renders a session's estimated routing saving.
+func savedValueOf(row Row, t theme) string {
+	if row.SavedUSD <= 0 {
+		return t.dim("$0.0000")
+	}
+	return t.good(fmt.Sprintf("$%.4f", row.SavedUSD)) + t.dim(" est.")
+}
+
+// findingsLines renders the navigable security/error event list. Rows are
+// newest first, and the focused selection expands to a wrapped detail line.
+func (m Model) findingsLines(width, height int, findings []monitor.Finding, t theme) []string {
+	if len(findings) == 0 || height <= 0 {
+		return nil
+	}
+	title := t.dim("FINDINGS") + " " + t.bold(itoa(len(findings)))
+	if m.focus == focusFindings {
+		title += "  " + t.accent("j/k move  esc close")
+	} else {
+		title += "  " + t.accent("⏎ browse")
+	}
+	out := []string{title}
+	if height == 1 {
+		return out
+	}
+	var detail []string
+	if m.focus == focusFindings && m.findingSel < len(findings) {
+		detail = wrapText("→ "+findings[m.findingSel].Text, width)
+		if len(detail) > 2 {
+			detail = detail[:2]
+		}
+	}
+	rows := height - 1 - len(detail)
+	if rows < 1 {
+		rows = 1
+	}
+	for i, f := range findings {
+		if i >= rows {
+			break
+		}
+		marker := "  "
+		if i == m.findingSel {
+			marker = t.accent("› ")
+		}
+		label := t.warn(fmt.Sprintf("%-8s", string(f.Kind)))
+		if f.Kind == monitor.FindingError {
+			label = t.bad(fmt.Sprintf("%-8s", string(f.Kind)))
+		}
+		out = append(out, marker+t.dim(f.At.Format("15:04:05"))+" "+label+" "+truncate(f.Text, width-21))
+	}
+	return append(out, detail...)
 }
 
 func (m Model) treePane(width, height int, t theme) []string {
@@ -528,4 +617,32 @@ func clipLines(lines []string, height int) []string {
 		return lines[:1]
 	}
 	return lines[:height]
+}
+
+// wrapText breaks text into lines of at most width cells, preferring word
+// boundaries so a long error signature stays readable in the inspector.
+func wrapText(text string, width int) []string {
+	if width <= 0 {
+		return nil
+	}
+	if width <= 4 {
+		return []string{truncate(text, width)}
+	}
+	var out []string
+	line := ""
+	for _, word := range strings.Fields(text) {
+		switch {
+		case line == "":
+			line = word
+		case lipgloss.Width(line)+1+lipgloss.Width(word) <= width:
+			line += " " + word
+		default:
+			out = append(out, truncate(line, width))
+			line = word
+		}
+	}
+	if line != "" {
+		out = append(out, truncate(line, width))
+	}
+	return out
 }

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Inspector loop sub-scores: `LOOP L n% cycle n% err n%` breaks repeated-signal risk into the components the monitor can observe, names the repeated tool+target or error signature and its run length, and shows the same block in the line inspector
+- Navigable `FINDINGS` list in the `top` inspector: security and error events newest-first with timestamps, `⏎`/`Tab` to focus, `j`/`k` to walk them, a wrapped detail line for the selected event, and `Esc` to return to the session list
 - Release pipeline (`.github/workflows/release.yml`, `.goreleaser.yaml`): tagged releases publish GitHub archives (macOS, Linux, Windows on amd64/arm64), raw binaries, `deb`/`rpm`/`apk`/Arch packages, checksums, SPDX SBOMs, and build provenance attestations
 - Homebrew distribution through the `mani90/homebrew-tap` tap (`brew install mani90/tap/agentguard`), with the formula generated from `checksums.txt` by `scripts/update-homebrew-formula.sh`
 - npm package `agentguard` so `npx agentguard` works: a dependency-free wrapper that downloads the matching release binary, verifies its SHA-256, caches it, and execs it

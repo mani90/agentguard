@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -23,6 +24,14 @@ type Controller interface {
 	Active(context.Context) ([]ActiveStream, error)
 	Cancel(context.Context, string) (int, error)
 }
+
+// focusArea is the pane that receives j/k navigation.
+type focusArea int
+
+const (
+	focusSessions focusArea = iota
+	focusFindings
+)
 
 type tickMsg time.Time
 
@@ -63,6 +72,9 @@ type Model struct {
 	tree     TreeProvider
 	treeOpt  monitor.TreeOptions
 	showTree bool
+
+	focus      focusArea
+	findingSel int
 }
 
 // NewModel builds a monitor model. color should be false for non-TTY output.
@@ -153,19 +165,50 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "q", "ctrl+c", "esc":
+	key := msg.String()
+	// While the findings list has focus, j/k walk the events instead of the
+	// session list so the same two keys mean "next row" in both panes.
+	if m.focus == focusFindings {
+		switch key {
+		case "j", "down":
+			m.moveFinding(1)
+			return m, nil
+		case "k", "up":
+			m.moveFinding(-1)
+			return m, nil
+		case "g", "home":
+			m.findingSel = 0
+			return m, nil
+		case "G", "end":
+			if n := len(m.selectedFindings()); n > 0 {
+				m.findingSel = n - 1
+			}
+			return m, nil
+		case "esc", "tab", "\t":
+			m.focus = focusSessions
+			m.status = "Findings closed"
+			return m, nil
+		}
+	}
+	switch key {
+	case "q", "ctrl+c":
 		return m, tea.Quit
+	case "esc":
+		return m, tea.Quit
+	case "tab", "\t", "enter", "\r":
+		m.toggleFindings()
 	case "j", "down":
 		m.move(1)
 	case "k", "up":
 		m.move(-1)
 	case "g", "home":
 		m.selected = 0
+		m.findingSel = 0
 	case "G", "end":
 		if n := len(m.rows()); n > 0 {
 			m.selected = n - 1
 		}
+		m.findingSel = 0
 	case "m":
 		m.sortSpend = !m.sortSpend
 		m.selected = 0
@@ -204,6 +247,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			index := int(msg.Runes[0] - '1')
 			if index < len(m.rows()) {
 				m.selected = index
+				m.findingSel = 0
 			}
 		}
 	}
@@ -214,19 +258,75 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) move(delta int) {
 	m.selected += delta
 	m.clampSelection()
+	m.findingSel = 0
+}
+
+// toggleFindings moves the j/k navigation between the session list and the
+// selected session's security/error events.
+func (m *Model) toggleFindings() {
+	n := len(m.selectedFindings())
+	if n == 0 {
+		m.status = "No security or error events on this session"
+		return
+	}
+	m.focus = focusFindings
+	m.status = fmt.Sprintf("Browsing %d finding(s) — j/k move, esc close", n)
+}
+
+func (m *Model) moveFinding(delta int) {
+	n := len(m.selectedFindings())
+	if n == 0 {
+		return
+	}
+	m.findingSel += delta
+	if m.findingSel < 0 {
+		m.findingSel = 0
+	}
+	if m.findingSel >= n {
+		m.findingSel = n - 1
+	}
+}
+
+// selectedFindings returns the selected session's events, newest first.
+func (m Model) selectedFindings() []monitor.Finding {
+	rows := m.rows()
+	if len(rows) == 0 || m.selected < 0 || m.selected >= len(rows) {
+		return nil
+	}
+	all := rows[m.selected].Findings
+	out := make([]monitor.Finding, 0, len(all))
+	for i := len(all) - 1; i >= 0; i-- {
+		out = append(out, all[i])
+	}
+	return out
 }
 
 func (m *Model) clampSelection() {
 	n := len(m.rows())
 	if n == 0 {
 		m.selected = 0
+	} else {
+		if m.selected < 0 {
+			m.selected = 0
+		}
+		if m.selected >= n {
+			m.selected = n - 1
+		}
+	}
+	findings := len(m.selectedFindings())
+	if findings == 0 {
+		m.findingSel = 0
+		// The events pane has nothing to show for this session.
+		if m.focus == focusFindings {
+			m.focus = focusSessions
+		}
 		return
 	}
-	if m.selected < 0 {
-		m.selected = 0
+	if m.findingSel < 0 {
+		m.findingSel = 0
 	}
-	if m.selected >= n {
-		m.selected = n - 1
+	if m.findingSel >= findings {
+		m.findingSel = findings - 1
 	}
 }
 

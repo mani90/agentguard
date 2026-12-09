@@ -58,6 +58,11 @@ type Session struct {
 	AgentWorkspace string
 	// AgentParent is the parent agent the harness reported, when recorded.
 	AgentParent string
+	// Loop breaks LoopRisk into the signals the monitor can observe.
+	Loop LoopDetail
+	// Findings holds the session's security and error events, oldest first.
+	// The inspector shows the newest first and lets the user walk them.
+	Findings []Finding
 }
 
 // Snapshot contains dashboard totals derived from a bounded recent window.
@@ -123,6 +128,7 @@ func (s *State) Snapshot(now time.Time) Snapshot {
 	groups := map[string]*Session{}
 	windowSpend := 0.0
 	loopRuns := map[string]map[string]int{}
+	loopDetails := map[string]*LoopDetail{}
 	var windowStart time.Time
 	for i := range s.turns {
 		t := s.turns[i]
@@ -143,13 +149,23 @@ func (s *State) Snapshot(now time.Time) Snapshot {
 		if loopRuns[id] == nil {
 			loopRuns[id] = map[string]int{}
 		}
+		if loopDetails[id] == nil {
+			loopDetails[id] = &LoopDetail{}
+		}
 		keys := signalKeys(t)
 		repeated := false
 		for key, count := range loopRuns[id] {
 			if !keys[key] {
 				delete(loopRuns[id], key)
-			} else if count >= 2 {
+				continue
+			}
+			// count is the run length before this turn, so the repeat only
+			// becomes a loop on the turn that reaches three.
+			if count >= 2 {
 				repeated = true
+			}
+			if detail := loopDetails[id]; detail != nil {
+				detail.observe(key, count+1)
 			}
 		}
 		if repeated {
@@ -182,9 +198,17 @@ func (s *State) Snapshot(now time.Time) Snapshot {
 				g.SecretHits += count
 			}
 		}
+		if text := secretText(t.SecretPatternHits); text != "" {
+			g.addFinding(Finding{Kind: FindingSecurity, At: t.Timestamp, Text: text})
+		}
 		if len(t.ErrorSignatures) > 0 && (g.LastErrorAt.IsZero() || t.Timestamp.After(g.LastErrorAt)) {
 			g.LastErrorAt = t.Timestamp
 			g.LastError = t.ErrorSignatures[len(t.ErrorSignatures)-1]
+		}
+		for _, signature := range t.ErrorSignatures {
+			if text := sanitizeTerminal(signature); text != "" {
+				g.addFinding(Finding{Kind: FindingError, At: t.Timestamp, Text: text})
+			}
 		}
 		if t.AgentKey != "" {
 			g.AgentKey = t.AgentKey
@@ -219,6 +243,12 @@ func (s *State) Snapshot(now time.Time) Snapshot {
 	out.Sessions = make([]Session, 0, len(groups))
 	for _, g := range groups {
 		g.LoopRisk = hasRecentRepeat(s.turns, g.ID)
+		if detail := loopDetails[g.ID]; detail != nil {
+			detail.Cycle = repeatScore(detail.CycleRun)
+			detail.Error = repeatScore(detail.ErrorRun)
+			detail.Score = loopScore(*detail)
+			g.Loop = *detail
+		}
 		if g.ContextPct > out.ContextPct {
 			out.ContextPct = g.ContextPct
 		}
@@ -762,6 +792,24 @@ func RenderInteractive(w io.Writer, s Snapshot, view *View) error {
 		}
 		if _, err := fmt.Fprintf(w, "  %s  %s\n", paint("LAST ERROR", "2", color), paint(errText, "31", color)); err != nil {
 			return err
+		}
+		if _, err := fmt.Fprintf(w, "  %s  %s\n", paint("LOOP", "2", color), paint(g.Loop.Summary(), "37", color)); err != nil {
+			return err
+		}
+		for _, line := range g.Loop.Details() {
+			if _, err := fmt.Fprintf(w, "        %s\n", paint(line, "33", color)); err != nil {
+				return err
+			}
+		}
+		if findings := newestFindings(g.Findings, 3); len(findings) > 0 {
+			if _, err := fmt.Fprintf(w, "  %s  %d event(s) — newest first\n", paint("FINDINGS", "2", color), len(g.Findings)); err != nil {
+				return err
+			}
+			for _, f := range findings {
+				if _, err := fmt.Fprintf(w, "    %s %s  %s\n", paint("●", findingCode(f.Kind), color), paint(string(f.Kind), findingCode(f.Kind), color), paint(displayID(f.Text, 96), "37", color)); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if _, err := fmt.Fprintln(w, paint(strings.Repeat("─", 78), "2", color)); err != nil {

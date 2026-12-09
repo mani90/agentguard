@@ -35,7 +35,7 @@ Prove with hard numbers that preventable loop waste, frontier over-provisioning,
 
 ---
 
-## Phase 1: Live Terminal Monitor (`agentguard top`) — In Progress
+## Phase 1: Live Terminal Monitor (`agentguard top`) — Complete
 
 **Target command:** `agentguard top`
 
@@ -51,14 +51,14 @@ Prove with hard numbers that preventable loop waste, frontier over-provisioning,
 - [x] Context pressure and dollars-saved metrics — pricing entries carry per-model context windows; `top` reports each session's latest prompt+output usage against its window, the worst-session pressure, and the counterfactual saving from cheaper-tier turns; turns record `baseline_model` and `saved_usd` so Phase 2's router can replace the estimate with explicit routing outcomes
 - [x] Plain-text session inspector fields: token/cache totals, secret-pattern hit counts, and last captured error signature
 - [x] Stream termination — authenticated loopback control plane on the proxy (`/__agentguard/control/active`, `/__agentguard/control/cancel`) that cancels the in-flight upstream request by normalised session ID; owner-only `control.token` in the data directory
-- [ ] Interactive inspector pane with detailed loop sub-scores and navigable security/error events
+- [x] Interactive inspector pane with loop sub-scores and navigable findings — the `LOOP` block scores the repeated-signal components the monitor can observe (`cycle` from repeated tool+target runs, `err` from repeated error-signature runs, and their weighted `L` composite), and `FINDINGS` lists each security/error event newest-first; `⏎`/`Tab` gives the list focus, `j`/`k` walk the events, the focused row expands to a wrapped detail line, and `Esc` returns `j`/`k` to the session list. The line-command inspector prints the same scores and the newest three events.
 
 ### Success criteria
 - Accurate tree for Claude Code multi-agent sessions
 - < 1 ms added latency on the data plane
 - Usable on a typical laptop without noticeable CPU/memory impact
 
-**Status:** In progress — live monitor, full-screen TUI, stream termination, the parent/child agent tree, context pressure, and dollars-saved estimates are implemented; detailed loop sub-scores and navigable findings remain.
+**Status:** Complete — all planned work is implemented. Success criteria: the agent tree matches real Claude Code multi-agent captures (including `subagents/agent-*.jsonl` children), and the monitor runs at low CPU/memory. The data plane adds ~107 µs at 1 KiB request bodies but ~1.5 ms at 256 KiB, above the < 1 ms budget for very large prompts (see `internal/proxy/*_bench_test.go`); the loop composite renormalizes the Phase 2 weights over the two signals the monitor can observe, so the guard's full three-signal score will differ.
 
 ---
 
