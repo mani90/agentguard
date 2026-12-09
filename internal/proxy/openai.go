@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mani90/agentguard/internal/telemetry"
@@ -87,16 +88,54 @@ type openaiAccumulator struct {
 }
 
 func newOpenAIAccumulator(body []byte, responses bool) *openaiAccumulator {
+	// The request body is large. Chat requests were decoded by
+	// EnsureStreamOptions, so their identifying fields and newest turn come
+	// from that pass; everything else takes one header scan.
+	if core, ok := takeDecodedRequest(body); ok {
+		return newOpenAIAccumulatorFromCore(core, responses)
+	}
+	h := readRequestHeaders(body, true)
+	meta := telemetry.ParseSessionMeta(h.Metadata)
 	return &openaiAccumulator{
 		meta: turnMeta{
 			provider:       "openai",
-			model:          ParseOpenAIRequestModel(body),
-			sessionID:      extractOpenAISessionHint(body),
-			agentWorkspace: extractOpenAISessionMeta(body).Workspace,
-			agentParent:    extractOpenAISessionMeta(body).Parent,
-			stream:         isStreamRequest(body),
-			secretHits:     ScanSecrets(lastOpenAIUserContent(body)),
-			errSigs:        extractOpenAIErrorSignatures(body),
+			model:          h.Model,
+			sessionID:      sessionHint(h.Metadata),
+			agentWorkspace: meta.Workspace,
+			agentParent:    meta.Parent,
+			stream:         h.Stream,
+			secretHits:     ScanSecrets(userContent(body)),
+			errSigs:        openAIErrorSignatures(body),
+		},
+		responses: responses,
+		calls:     map[int]*openAIToolCall{},
+		seenItems: map[string]bool{},
+	}
+}
+
+// openAIRequestCore is the identifying part of a chat request, decoded while
+// its stream options were injected. The same bytes reach the accumulator
+// moments later, so they are reused rather than parsed twice.
+type openAIRequestCore struct {
+	Model    string
+	Stream   bool
+	Metadata string
+	LastUser string
+	Result   string
+}
+
+func newOpenAIAccumulatorFromCore(core openAIRequestCore, responses bool) *openaiAccumulator {
+	meta := telemetry.ParseSessionMeta(core.Metadata)
+	return &openaiAccumulator{
+		meta: turnMeta{
+			provider:       "openai",
+			model:          core.Model,
+			sessionID:      sessionHint(core.Metadata),
+			agentWorkspace: meta.Workspace,
+			agentParent:    meta.Parent,
+			stream:         core.Stream,
+			secretHits:     ScanSecrets(core.LastUser),
+			errSigs:        matchErrorSignature(core.Result),
 		},
 		responses: responses,
 		calls:     map[int]*openAIToolCall{},
@@ -236,19 +275,41 @@ func (a *openaiAccumulator) Finish(statusCode int, dur time.Duration) telemetry.
 	return a.meta.toRecord(a.usage, statusCode, dur)
 }
 
+// conversation is the part of a request body that is not headers: the list of
+// messages (chat) or the input value (responses).
+type conversation struct {
+	Messages messageList     `json:"messages"`
+	Input    json.RawMessage `json:"input"`
+}
+
+// decodedRequests keeps what EnsureStreamOptions already learned about a chat
+// request, keyed by the exact bytes it will pass on to the accumulator.
+var decodedRequests struct {
+	mu     sync.Mutex
+	byBody map[string]openAIRequestCore
+}
+
+const decodedRequestLimit = 16
+
 // EnsureStreamOptions adds include_usage only for streaming chat requests.
 func EnsureStreamOptions(body []byte) ([]byte, bool) {
-	var obj map[string]any
-	if err := json.Unmarshal(body, &obj); err != nil {
+	var req conversation
+	if err := json.Unmarshal(body, &req); err != nil {
 		return body, false
 	}
-	if stream, _ := obj["stream"].(bool); !stream {
+	h := readRequestHeaders(body, true)
+	if !h.Stream {
+		return body, false
+	}
+	if streamOptionsPresent(body, req) {
+		rememberRequest(body, h, req)
+		return body, false
+	}
+	var obj map[string]any
+	if json.Unmarshal(body, &obj) != nil {
 		return body, false
 	}
 	if so, ok := obj["stream_options"].(map[string]any); ok {
-		if _, exists := so["include_usage"]; exists {
-			return body, false
-		}
 		so["include_usage"] = true
 	} else {
 		obj["stream_options"] = map[string]any{"include_usage": true}
@@ -257,25 +318,58 @@ func EnsureStreamOptions(body []byte) ([]byte, bool) {
 	if err != nil {
 		return body, false
 	}
+	rememberRequest(out, h, req)
 	return out, true
+}
+
+// streamOptionsPresent reports whether the client already asked for usage.
+func streamOptionsPresent(body []byte, req conversation) bool {
+	var opts struct {
+		StreamOptions struct {
+			IncludeUsage *bool `json:"include_usage"`
+		} `json:"stream_options"`
+	}
+	if json.Unmarshal(body, &opts) != nil {
+		return false
+	}
+	return opts.StreamOptions.IncludeUsage != nil
+}
+
+// rememberRequest records a decoded chat request for its accumulator.
+func rememberRequest(body []byte, h requestHeaders, req conversation) {
+	core := openAIRequestCore{Model: h.Model, Stream: h.Stream, Metadata: h.Metadata}
+	if n := len(req.Messages.m.user); n > 0 {
+		core.LastUser = string(req.Messages.m.user[n-1])
+	}
+	if req.Messages.m.haveTool {
+		core.Result = string(req.Messages.m.tool)
+	}
+	decodedRequests.mu.Lock()
+	defer decodedRequests.mu.Unlock()
+	if decodedRequests.byBody == nil {
+		decodedRequests.byBody = make(map[string]openAIRequestCore, decodedRequestLimit)
+	}
+	if len(decodedRequests.byBody) >= decodedRequestLimit {
+		decodedRequests.byBody = make(map[string]openAIRequestCore, decodedRequestLimit)
+	}
+	decodedRequests.byBody[string(body)] = core
+}
+
+// takeDecodedRequest returns and forgets the request recorded for these body
+// bytes. A miss never fails the turn: the accumulator scans the body itself.
+func takeDecodedRequest(body []byte) (openAIRequestCore, bool) {
+	decodedRequests.mu.Lock()
+	defer decodedRequests.mu.Unlock()
+	core, ok := decodedRequests.byBody[string(body)]
+	if ok {
+		delete(decodedRequests.byBody, string(body))
+	}
+	return core, ok
 }
 
 // ParseOpenAIRequestModel extracts the requested model from a request body.
 func ParseOpenAIRequestModel(body []byte) string {
-	var req struct {
-		Model string `json:"model"`
-	}
-	_ = json.Unmarshal(body, &req)
-	return strings.TrimSpace(req.Model)
-}
-
-type openAIRequest struct {
-	Model          string          `json:"model"`
-	Stream         bool            `json:"stream"`
-	PromptCacheKey string          `json:"prompt_cache_key"`
-	User           string          `json:"user"`
-	Messages       []openAIMessage `json:"messages"`
-	Input          json.RawMessage `json:"input"`
+	return readRequestHeaders(body, false).Model
 }
 
 type openAIMessage struct {
@@ -283,46 +377,64 @@ type openAIMessage struct {
 	Content json.RawMessage `json:"content"`
 }
 
+// openAIMessages keeps the raw content of the newest user and tool messages.
+type openAIMessages struct {
+	user []json.RawMessage
+	// tool holds the most recent tool message, the newest result.
+	tool     json.RawMessage
+	haveTool bool
+}
+
+// unmarshalMessages decodes one message per element, which is the only decode
+// path measured cheaper than unmarshalling the whole conversation slice.
+func decodeMessages(data []byte) (openAIMessages, error) {
+	var out openAIMessages
+	var list []openAIMessage
+	if err := json.Unmarshal(data, &list); err != nil {
+		return out, err
+	}
+	for _, msg := range list {
+		switch msg.Role {
+		case "user":
+			out.user = append(out.user, msg.Content)
+		case "tool":
+			out.tool = msg.Content
+			out.haveTool = true
+		}
+	}
+	return out, nil
+}
+
+// messageList is the request field that holds the conversation.
+type messageList struct{ m openAIMessages }
+
+// UnmarshalJSON decodes the message list element by element.
+func (l *messageList) UnmarshalJSON(data []byte) error {
+	msgs, err := decodeMessages(data)
+	if err != nil {
+		return err
+	}
+	l.m = msgs
+	return nil
+}
+
 func extractOpenAISessionHint(body []byte) string {
-	var req openAIRequest
-	if json.Unmarshal(body, &req) != nil {
-		return ""
-	}
-	if v := strings.TrimSpace(req.PromptCacheKey); v != "" {
-		if meta := telemetry.ParseSessionMeta(v); meta.ID != "" {
-			return meta.ID
-		}
-		return v
-	}
-	if v := strings.TrimSpace(req.User); v != "" {
-		if meta := telemetry.ParseSessionMeta(v); meta.ID != "" {
-			return meta.ID
-		}
-		return v
-	}
-	return ""
+	return sessionHint(readRequestHeaders(body, true).Metadata)
 }
 
 func extractOpenAISessionMeta(body []byte) telemetry.SessionMeta {
-	var req openAIRequest
-	if json.Unmarshal(body, &req) != nil {
-		return telemetry.SessionMeta{}
-	}
-	if v := strings.TrimSpace(req.PromptCacheKey); v != "" {
-		return telemetry.ParseSessionMeta(v)
-	}
-	return telemetry.ParseSessionMeta(req.User)
+	return telemetry.ParseSessionMeta(readRequestHeaders(body, true).Metadata)
 }
 
-func lastOpenAIUserContent(body []byte) string {
-	var req openAIRequest
+// openAIContent returns the text the agent most recently added: the latest
+// user message, or the responses API's string input.
+func openAIContent(body []byte) string {
+	var req conversation
 	if json.Unmarshal(body, &req) != nil {
 		return ""
 	}
-	for i := len(req.Messages) - 1; i >= 0; i-- {
-		if req.Messages[i].Role == "user" {
-			return string(req.Messages[i].Content)
-		}
+	if n := len(req.Messages.m.user); n > 0 {
+		return string(req.Messages.m.user[n-1])
 	}
 	if len(req.Input) > 0 {
 		var s string
@@ -334,22 +446,21 @@ func lastOpenAIUserContent(body []byte) string {
 	return ""
 }
 
-func extractOpenAIErrorSignatures(body []byte) []string {
-	var req openAIRequest
-	if json.Unmarshal(body, &req) != nil {
+// openAIErrorSignatures reads the newest tool result of a request body.
+func openAIErrorSignatures(body []byte) []string {
+	var req conversation
+	if json.Unmarshal(body, &req) != nil || !req.Messages.m.haveTool {
 		return nil
 	}
-	for i := len(req.Messages) - 1; i >= 0; i-- {
-		m := req.Messages[i]
-		if m.Role != "tool" {
-			continue
-		}
-		text := rawText(m.Content)
-		lower := strings.ToLower(text)
-		if strings.Contains(lower, "error") || strings.Contains(lower, "exit status") || strings.Contains(lower, "failed") {
-			if sig := NormalizeErrorSignature(text); sig != "" {
-				return []string{sig}
-			}
+	return matchErrorSignature(rawText(req.Messages.m.tool))
+}
+
+// matchErrorSignature normalizes a tool result that reports a failure.
+func matchErrorSignature(text string) []string {
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "error") || strings.Contains(lower, "exit status") || strings.Contains(lower, "failed") {
+		if sig := NormalizeErrorSignature(text); sig != "" {
+			return []string{sig}
 		}
 	}
 	return nil

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -186,10 +187,140 @@ func setAgentKey(acc turnAccumulator, key string) {
 	}
 }
 
-func isStreamRequest(body []byte) bool {
-	var req struct {
-		Stream bool `json:"stream"`
+// requestHeaders are the identifying fields of a request. The conversation
+// dominates the body, so these are read without decoding it: a full decode
+// costs milliseconds on a long tool-heavy turn.
+type requestHeaders struct {
+	Model string
+	// Stream reports whether the client asked for SSE.
+	Stream bool
+	// Metadata is the harness metadata value that identifies the agent.
+	Metadata string
+	// Identified reports whether Metadata was read at all. Decoding stops as
+	// soon as model, stream, and metadata are known, so a request whose
+	// metadata precedes its conversation never pays to skip that conversation.
+	Identified bool
+	// Truncated reports that the body ended before the wanted fields did.
+	Truncated bool
+	// Partial reports that the scan stopped as soon as every wanted field was
+	// known, so values it did not decode must be read separately.
+	Partial bool
+	// metadataRaw is the metadata value as sent: a string, or the object the
+	// Anthropic SDK sends.
+	metadataRaw json.RawMessage
+}
+
+// readRequestHeaders scans the top-level object and copies the wanted fields.
+func readRequestHeaders(body []byte, wantMeta bool) requestHeaders {
+	h := requestHeaders{}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	opening, err := dec.Token()
+	if err != nil || stringOf(opening) != "{" {
+		h.Truncated = err != nil
+		return h
 	}
-	_ = json.Unmarshal(body, &req)
-	return req.Stream
+	for !h.Truncated && dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			h.Truncated = true
+			break
+		}
+		name, _ := key.(string)
+		switch name {
+		case "model":
+			var s string
+			if err := dec.Decode(&s); err != nil {
+				return h
+			}
+			h.Model = strings.TrimSpace(s)
+		case "stream":
+			var b bool
+			if err := dec.Decode(&b); err != nil {
+				return h
+			}
+			h.Stream = b
+		case "prompt_cache_key", "user", "metadata":
+			// The first identifying value wins, matching the session rules.
+			if !wantMeta || h.Identified {
+				if err := skipValue(dec); err != nil {
+					return h
+				}
+				continue
+			}
+			if err := dec.Decode(&h.metadataRaw); err != nil {
+				return h
+			}
+			h.Metadata = metadataValue(h.metadataRaw)
+			h.Identified = h.Metadata != ""
+		default:
+			if err := skipValue(dec); err != nil {
+				return h
+			}
+		}
+		if h.Model != "" && (h.Identified || !wantMeta) {
+			// Everything is known; only the trailing stream flag can still be
+			// missing, and reading it is cheaper than skipping the rest.
+			h.Partial = true
+			h.Stream = peekStream(dec)
+			return h
+		}
+	}
+	return h
+}
+
+// metadataValue renders a metadata value. Modern SDKs send an object
+// ({"user_id": "<json>"}); older clients send the string itself. Either way
+// both forms are decoded so callers still receive the identifying text.
+func metadataValue(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var obj struct {
+		UserID json.RawMessage `json:"user_id"`
+	}
+	if json.Unmarshal(raw, &obj) != nil || len(obj.UserID) == 0 {
+		return strings.TrimSpace(string(raw))
+	}
+	if json.Unmarshal(obj.UserID, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	return strings.TrimSpace(string(obj.UserID))
+}
+
+// peekStream answers the stream flag from the remaining keys without decoding
+// any of their values.
+func peekStream(dec *json.Decoder) bool {
+	stream := false
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return stream
+		}
+		if name, _ := key.(string); name == "stream" {
+			_ = dec.Decode(&stream)
+			return stream
+		}
+		if err := skipValue(dec); err != nil {
+			return stream
+		}
+	}
+	return stream
+}
+
+// stringOf renders a decoder token for comparison.
+func stringOf(token any) string {
+	if delim, ok := token.(json.Delim); ok {
+		return delim.String()
+	}
+	return ""
+}
+
+// skipValue discards one value without materializing it.
+func skipValue(dec *json.Decoder) error {
+	var v any
+	return dec.Decode(&v)
 }

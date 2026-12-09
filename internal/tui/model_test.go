@@ -298,3 +298,125 @@ func TestModelErrorClearsStaleActiveStreams(t *testing.T) {
 		t.Fatal("control should be marked offline")
 	}
 }
+
+func newModelFromTrace(t *testing.T, lines ...string) Model {
+	t.Helper()
+	path := tracePath(t)
+	data := ""
+	for _, line := range lines {
+		data += line + "\n"
+	}
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tailer, err := monitor.OpenTailer(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tailer.Close() })
+	m := NewModel(tailer, nil, time.Second, false, nil)
+	m.width = 120
+	m.height = 34
+	return m
+}
+
+const loopTraceTurn1 = `{"timestamp":"2026-12-07T12:00:00Z","session_id":"loopy","model":"claude-sonnet-4","input_tokens":100,"cost_usd":0.1,"tool_names_invoked":["Read"],"tool_target_paths":["main.go"],"secret_pattern_hits":{"env_file":1}}`
+const loopTraceTurn2 = `{"timestamp":"2026-12-07T12:00:01Z","session_id":"loopy","model":"claude-sonnet-4","input_tokens":100,"cost_usd":0.1,"tool_names_invoked":["Read"],"tool_target_paths":["main.go"]}`
+const loopTraceTurn3 = `{"timestamp":"2026-12-07T12:00:02Z","session_id":"loopy","model":"claude-sonnet-4","input_tokens":100,"cost_usd":0.1,"tool_names_invoked":["Read"],"tool_target_paths":["main.go"],"error_signatures":["build failed"]}`
+
+func TestInspectorShowsLoopSubScoresAndFindings(t *testing.T) {
+	m := newModelFromTrace(t, loopTraceTurn1, loopTraceTurn2, loopTraceTurn3)
+	view := m.View()
+	for _, want := range []string{"LOOP", "cycle 100%", "cycle 100% Read main.go ×3", "FINDINGS 2", "⏎ browse"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("inspector missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "esc close") {
+		t.Fatalf("findings should not be focused before tab:\n%s", view)
+	}
+}
+
+func TestFindingsFocusNavigatesEvents(t *testing.T) {
+	m := newModelFromTrace(t, loopTraceTurn1, loopTraceTurn2, loopTraceTurn3)
+	if m.focus != focusSessions || m.findingSel != 0 {
+		t.Fatalf("initial focus = %v sel = %d", m.focus, m.findingSel)
+	}
+	focused := apply(m, press("\t"))
+	if focused.focus != focusFindings {
+		t.Fatal("tab should focus the findings list")
+	}
+	if !strings.Contains(focused.View(), "esc close") {
+		t.Fatal("focused pane should advertise esc close")
+	}
+	if !strings.Contains(focused.View(), "→ build failed") {
+		t.Fatalf("selected finding detail missing:\n%s", focused.View())
+	}
+	moved := apply(focused, press("j"))
+	if moved.findingSel != 1 {
+		t.Fatalf("j moved finding selection to %d, want 1", moved.findingSel)
+	}
+	if moved.selected != focused.selected {
+		t.Fatal("browsing findings must not change the selected session")
+	}
+	if !strings.Contains(moved.View(), "→ env_file") {
+		t.Fatalf("second finding detail missing:\n%s", moved.View())
+	}
+	clamped := apply(apply(moved, press("j")), press("j"))
+	if clamped.findingSel != 1 {
+		t.Fatalf("finding selection escaped the list: %d", clamped.findingSel)
+	}
+	back := apply(clamped, press("esc"))
+	if back.focus != focusSessions {
+		t.Fatal("esc should return j/k to the session list")
+	}
+	if back.status != "Findings closed" {
+		t.Fatalf("status = %q", back.status)
+	}
+	if _, cmd := back.Update(press("q")); cmd == nil {
+		t.Fatal("q should still quit after leaving the findings list")
+	}
+}
+
+func TestFindingsFocusRefusesEmptySession(t *testing.T) {
+	m := newModelFromTrace(t, loopTraceTurn1, recordTwo)
+	// The newest session is beta, which has no captured findings.
+	if got := m.selectedSessionID(); got != "beta" {
+		t.Fatalf("selected session = %q, want beta", got)
+	}
+	next := apply(m, press("\t"))
+	if next.focus != focusSessions {
+		t.Fatal("empty findings list must not take focus")
+	}
+	if !strings.Contains(next.status, "No security or error events") {
+		t.Fatalf("status = %q", next.status)
+	}
+}
+
+func TestFindingsSelectionResetsWithSession(t *testing.T) {
+	m := newModelFromTrace(t, loopTraceTurn1, loopTraceTurn2, loopTraceTurn3, recordTwo)
+	// beta is the newest session, so walk down to the looping one.
+	m = apply(m, press("j"))
+	if got := m.selectedSessionID(); got != "loopy" {
+		t.Fatalf("selected session = %q, want loopy", got)
+	}
+	focused := apply(m, press("\t"))
+	if focused.focus != focusFindings {
+		t.Fatal("tab should focus findings")
+	}
+	moved := apply(focused, press("j"))
+	if moved.findingSel != 1 {
+		t.Fatalf("finding selection = %d, want 1", moved.findingSel)
+	}
+	// A number key still switches sessions and resets the finding cursor.
+	switched := apply(moved, press("1"))
+	if got := switched.selectedSessionID(); got != "beta" {
+		t.Fatalf("selected session = %q, want beta", got)
+	}
+	if switched.findingSel != 0 {
+		t.Fatalf("finding selection should reset on session change: %d", switched.findingSel)
+	}
+	if switched.focus != focusSessions {
+		t.Fatal("a session without findings must drop the findings focus")
+	}
+}

@@ -6,10 +6,11 @@
 - Binary: `bin/agentguard` (pure Go, `CGO_ENABLED=0`, darwin/arm64)
 - Proxy: **not running** — no listener on `127.0.0.1:4000` or `127.0.0.1:4101`, no `agentguard` process.
 
-**Phase 1 — Live Terminal Monitor: IN PROGRESS**
+**Phase 1 — Live Terminal Monitor: COMPLETE**
 
-Implemented: live JSONL tail (incremental), full-screen TUI, stream termination, the parent/child agent tree (`agentguard tree`, `top` output, TUI `t` pane), context pressure, and estimated routing savings.
-Pending: detailed loop sub-scores and navigable findings.
+Implemented: live JSONL tail (incremental), full-screen TUI, stream termination, the parent/child agent tree (`agentguard tree`, `top` output, TUI `t` pane), context pressure, estimated routing savings, loop sub-scores, and a navigable security/error findings list in the inspector.
+
+Open performance note: the data plane adds ~107 µs at 1 KiB request bodies but ~1.5 ms at 256 KiB, above the < 1 ms success criterion for very large prompts.
 
 ## Verification
 
@@ -27,6 +28,8 @@ Pending: detailed loop sub-scores and navigable findings.
 | Agent tree | `agentguard tree` and `top --once` | real Claude Code capture shows the session with its `subagents/agent-*.jsonl` children; unrelated transcripts ignored; `--json` parses |
 | Context pressure | `top --once`, TUI inspector | latest prompt+cache+output against the model window; high at 75%, critical at 90%; unknown windows show tokens without a percentage |
 | Routing savings | turn capture and `top` | cheaper-tier turns record `baseline_model`/`saved_usd`; legacy rows fall back to the pricing counterfactual; frontier turns stay at zero |
+| Loop sub-scores | TUI inspector, `top` line inspector | `LOOP L n% cycle n% err n%` with the repeated signal named (`Read main.go ×3`); a two-turn repeat scores 50%, three or more 100% |
+| Findings navigation | TUI `⏎`/`Tab` then `j`/`k`, `Esc` | security/error events newest-first with timestamps; the focused row expands to a wrapped detail line; `Esc` returns `j`/`k` to the session list; a session without events refuses focus |
 
 ## Sample scorecard (recorded)
 
@@ -51,7 +54,7 @@ Reproduce: `make test && ./bin/agentguard report --file testdata/sample_validati
 
 ```bash
 ./bin/agentguard validate                      # capture on 127.0.0.1:4000
-./bin/agentguard top --interactive             # full-screen console; t toggles the agent tree, K cancels a live stream
+./bin/agentguard top --interactive             # full-screen console; t toggles the agent tree, ⏎ browses findings, K cancels a live stream
 ./bin/agentguard tree                          # parent/child agent tree for the latest trace
 ./bin/agentguard report --import-claude-logs   # audit existing Claude Code sessions
 ```

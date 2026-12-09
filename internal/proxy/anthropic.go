@@ -40,16 +40,21 @@ type anthropicAccumulator struct {
 }
 
 func newAnthropicAccumulator(body []byte) *anthropicAccumulator {
+	// The request body is large; one header scan answers model, stream, and
+	// agent identity, and only the newest turn is decoded for inspection.
+	h := readRequestHeaders(body, true)
+	meta := telemetry.ParseSessionMeta(h.Metadata)
+	text := userContent(body)
 	return &anthropicAccumulator{
 		meta: turnMeta{
 			provider:       "anthropic",
-			model:          ParseAnthropicRequestModel(body),
-			sessionID:      extractSessionHint(body),
-			agentWorkspace: extractSessionMeta(body).Workspace,
-			agentParent:    extractSessionMeta(body).Parent,
-			stream:         isStreamRequest(body),
-			secretHits:     ScanSecrets(lastUserContent(body)),
-			errSigs:        extractAnthropicErrorSignatures(body),
+			model:          h.Model,
+			sessionID:      sessionHint(h.Metadata),
+			agentWorkspace: meta.Workspace,
+			agentParent:    meta.Parent,
+			stream:         h.Stream,
+			secretHits:     ScanSecrets(text),
+			errSigs:        anthropicErrorSignatures(text),
 		},
 		blocks: map[int]*anthropicBlock{},
 	}
@@ -180,36 +185,35 @@ func (a *anthropicAccumulator) Finish(statusCode int, dur time.Duration) telemet
 
 // ParseAnthropicRequestModel extracts the requested model from a request body.
 func ParseAnthropicRequestModel(body []byte) string {
-	var req struct {
-		Model string `json:"model"`
-	}
-	_ = json.Unmarshal(body, &req)
-	return strings.TrimSpace(req.Model)
+	return readRequestHeaders(body, false).Model
 }
 
 var embeddedSessionID = regexp.MustCompile(`(?i)(?:^|[,{[:space:]])["']?session_id["']?\s*:\s*["']([^"'\s,}]+)`)
 
+// requestMeta is the harness metadata that identifies an agent.
+type requestMeta struct {
+	// Raw is the metadata value as the harness sent it.
+	Raw string
+	// Session is the normalized session identity.
+	Session telemetry.SessionMeta
+}
+
 // extractSessionMeta reads the harness metadata that identifies an agent.
-func extractSessionMeta(body []byte) telemetry.SessionMeta {
+func extractSessionMeta(body []byte) requestMeta {
 	var req struct {
 		Metadata struct {
 			UserID string `json:"user_id"`
 		} `json:"metadata"`
 	}
 	if json.Unmarshal(body, &req) != nil {
-		return telemetry.SessionMeta{}
+		return requestMeta{}
 	}
-	return telemetry.ParseSessionMeta(req.Metadata.UserID)
+	raw := strings.TrimSpace(req.Metadata.UserID)
+	return requestMeta{Raw: raw, Session: telemetry.ParseSessionMeta(raw)}
 }
 
-func extractSessionHint(body []byte) string {
-	var req struct {
-		Metadata struct {
-			UserID string `json:"user_id"`
-		} `json:"metadata"`
-	}
-	_ = json.Unmarshal(body, &req)
-	uid := strings.TrimSpace(req.Metadata.UserID)
+// sessionHint reduces a harness metadata value to the session key alone.
+func sessionHint(uid string) string {
 	if uid == "" {
 		return ""
 	}
@@ -224,41 +228,76 @@ func extractSessionHint(body []byte) string {
 	return uid
 }
 
-func lastUserContent(body []byte) string {
+// userMessages keeps the raw content of user messages in order, so the latest
+// turn can be found by walking backwards.
+type userMessages []json.RawMessage
+
+// userContent returns the content of the most recent user message, which is
+// what the agent just added to the conversation. Only that message is decoded
+// for inspection: on a long tool-heavy conversation the rest of the body is
+// never looked at.
+func userContent(body []byte) string {
 	var req struct {
-		Messages []struct {
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
-		} `json:"messages"`
+		Messages userMessageList `json:"messages"`
 	}
 	if json.Unmarshal(body, &req) != nil {
 		return ""
 	}
-	for i := len(req.Messages) - 1; i >= 0; i-- {
-		if req.Messages[i].Role == "user" {
-			return string(req.Messages[i].Content)
-		}
+	if raw := req.Messages.content(); len(raw) > 0 {
+		return string(raw)
 	}
 	return ""
 }
 
-// lastAnthropicUserBlocks returns the content blocks of the most recent user
-// message, which is the only content newly added to the conversation.
-func lastAnthropicUserBlocks(body []byte) []AnthropicContentBlock {
-	raw := lastUserContent(body)
-	if raw == "" {
+// userMessageList is the request field that holds userMessages. Its decoder
+// decodes one message per element, which is the only decode path measured
+// faster than unmarshalling the whole conversation slice.
+type userMessageList struct{ m userMessages }
+
+// UnmarshalJSON appends the user content of every message in the array.
+func (l *userMessageList) UnmarshalJSON(data []byte) error {
+	var list []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(data, &list); err != nil {
+		return err
+	}
+	for _, msg := range list {
+		if msg.Role == "user" {
+			l.m = append(l.m, msg.Content)
+		}
+	}
+	return nil
+}
+
+// content returns the newest recorded user content.
+func (l userMessageList) content() json.RawMessage { return l.m.last() }
+
+// last returns the newest recorded user content.
+func (m userMessages) last() json.RawMessage {
+	if len(m) == 0 {
+		return nil
+	}
+	return m[len(m)-1]
+}
+
+func userBlocks(content string) []AnthropicContentBlock {
+	if content == "" {
 		return nil
 	}
 	var blocks []AnthropicContentBlock
-	if json.Unmarshal([]byte(raw), &blocks) != nil {
+	if json.Unmarshal([]byte(content), &blocks) != nil {
 		return nil
 	}
 	return blocks
 }
 
-func extractAnthropicErrorSignatures(body []byte) []string {
+// anthropicErrorSignatures lists the deduplicated error signatures carried by
+// the latest turn's tool results.
+func anthropicErrorSignatures(content string) []string {
 	var out []string
-	for _, b := range lastAnthropicUserBlocks(body) {
+	for _, b := range userBlocks(content) {
 		if b.Type != "tool_result" || !b.IsError {
 			continue
 		}
@@ -323,23 +362,179 @@ func NormalizeErrorSignature(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// secretPattern recognizes one kind of credential at a byte offset. Each
+// matcher is a handful of comparisons: the regexp forms cost ~500 us per
+// 64 KB per pattern, which would dominate every request.
 type secretPattern struct {
-	name string
-	re   *regexp.Regexp
+	name    string
+	matches func(s string, i int) bool
+}
+
+// matchesPrefix reports whether s[i:] starts with want.
+func matchesPrefix(s string, i int, want string) bool {
+	return len(s)-i >= len(want) && s[i:i+len(want)] == want
+}
+
+// runFrom reports whether at least n bytes of the given classes follow.
+func runFrom(s string, i, n int, ok func(byte) bool) bool {
+	if len(s)-i < n {
+		return false
+	}
+	for k := 0; k < n; k++ {
+		if !ok(s[i+k]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isAlnum(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+func isUpperDigit(c byte) bool { return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' }
+
+func isToken(c byte) bool { return isAlnum(c) || c == '_' || c == '-' }
+
+// wordStart reports whether i begins a token, so a match is not a substring of
+// a longer identifier.
+func wordStart(s string, i int) bool {
+	return i == 0 || !(isAlnum(s[i-1]) || s[i-1] == '_')
+}
+
+// wordChar reports whether c can continue an identifier.
+func wordChar(c byte) bool { return isAlnum(c) || c == '_' }
+
+// delimiterAfter reports whether running from i ended at a boundary.
+func delimiterAfter(s string, i int) bool {
+	return i >= len(s) || !(isToken(s[i]) || s[i] == '_')
 }
 
 // Patterns are deliberately tight: a false positive silently changes the
 // scorecard, so we prefer missing an exotic token to flagging prose.
 var secretPatterns = []secretPattern{
-	{"anthropic_key", regexp.MustCompile(`sk-ant-[A-Za-z0-9_\-]{16,}`)},
-	{"openai_key", regexp.MustCompile(`\bsk-[A-Za-z0-9]{20,}\b`)},
-	{"aws_access_key", regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`)},
-	{"github_token", regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{20,}\b`)},
-	{"slack_token", regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9\-]{10,}`)},
-	{"private_key", regexp.MustCompile(`-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----`)},
-	{"env_file", regexp.MustCompile(`(?:^|[^A-Za-z0-9_.])\.env\b`)},
-	{"bearer_token", regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9\-._~+/]{20,}=*`)},
+	{"anthropic_key", func(s string, i int) bool {
+		// sk-ant-<16+ of [A-Za-z0-9_-]>: the run is counted, not scanned for
+		// the first foreign byte, because that byte may be beyond the window.
+		if !matchesPrefix(s, i, "sk-ant-") {
+			return false
+		}
+		for n := 0; n < len(s)-i-7; n++ {
+			if !isToken(s[i+7+n]) {
+				return n >= 16
+			}
+		}
+		return len(s)-i-7 >= 16
+	}},
+	{"openai_key", func(s string, i int) bool {
+		// sk-[A-Za-z0-9]{20,}
+		if !matchesPrefix(s, i, "sk-") || !wordStart(s, i) {
+			return false
+		}
+		if !runFrom(s, i+3, 20, isAlnum) {
+			return false
+		}
+		for k := i + 23; k < len(s); k++ {
+			if !isAlnum(s[k]) {
+				return !wordChar(s[k]) && s[k] != '_'
+			}
+		}
+		return true
+	}},
+	{"aws_access_key", func(s string, i int) bool {
+		// AKIA[0-9A-Z]{16}
+		if !matchesPrefix(s, i, "AKIA") || !wordStart(s, i) {
+			return false
+		}
+		if !runFrom(s, i+4, 16, isUpperDigit) {
+			return false
+		}
+		return delimiterAfter(s, i+20)
+	}},
+	{"github_token", func(s string, i int) bool {
+		// gh[pousr]_[A-Za-z0-9]{20,}
+		if !matchesPrefix(s, i, "gh") || !wordStart(s, i) || len(s)-i < 4 {
+			return false
+		}
+		if strings.IndexByte("pousr", s[i+2]) < 0 || s[i+3] != '_' {
+			return false
+		}
+		if !runFrom(s, i+4, 20, isAlnum) {
+			return false
+		}
+		for k := i + 24; k < len(s); k++ {
+			if !isAlnum(s[k]) {
+				return !wordChar(s[k]) && s[k] != '_'
+			}
+		}
+		return true
+	}},
+	{"slack_token", func(s string, i int) bool {
+		// xox[baprs]-[A-Za-z0-9-]{10,}
+		if !matchesPrefix(s, i, "xox") || !wordStart(s, i) || len(s)-i < 5 {
+			return false
+		}
+		if strings.IndexByte("baprs", s[i+3]) < 0 || s[i+4] != '-' {
+			return false
+		}
+		return runFrom(s, i+5, 10, isToken)
+	}},
+	{"private_key", func(s string, i int) bool {
+		// -----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----
+		if !matchesPrefix(s, i, "-----BEGIN ") {
+			return false
+		}
+		rest := i + 11
+		for _, kind := range []string{"", "RSA ", "EC ", "OPENSSH ", "DSA "} {
+			if matchesPrefix(s, rest, kind+"PRIVATE KEY-----") {
+				return true
+			}
+		}
+		return false
+	}},
+	{"env_file", func(s string, i int) bool {
+		// (?:^|[^A-Za-z0-9_.]).env
+		if !matchesPrefix(s, i, ".env") {
+			return false
+		}
+		if i > 0 {
+			if c := s[i-1]; isAlnum(c) || c == '_' || c == '.' {
+				return false
+			}
+		}
+		return delimiterAfter(s, i+4)
+	}},
+	{"bearer_token", func(s string, i int) bool {
+		// (?i)bearers+[A-Za-z0-9-._~+/]{20,}=*
+		if !wordStart(s, i) || len(s)-i < 6 {
+			return false
+		}
+		if !strings.EqualFold(s[i:i+6], "bearer") {
+			return false
+		}
+		k := i + 6
+		if k >= len(s) || !strings.ContainsRune(" \t\r\n", rune(s[k])) {
+			return false
+		}
+		for ; k < len(s) && strings.ContainsRune(" \t\r\n", rune(s[k])); k++ {
+		}
+		const tokenChars = "-._~+/"
+		if !runFrom(s, k, 20, func(c byte) bool {
+			return isAlnum(c) || strings.IndexByte(tokenChars, c) >= 0
+		}) {
+			return false
+		}
+		for ; k < len(s) && (isAlnum(s[k]) || strings.IndexByte(tokenChars, s[k]) >= 0); k++ {
+		}
+		for ; k < len(s) && s[k] == '='; k++ {
+		}
+		return k >= len(s) || !(isAlnum(s[k]) || strings.IndexByte("._~+/-", s[k]) >= 0)
+	}},
 }
+
+// scanWindow bounds the linear byte checks, so a long turn costs the same as
+// a short one. Secrets sit in the newest text, at the end of a prompt.
+const scanWindow = 16 << 10
 
 // ScanSecrets counts secret-like patterns. It never returns matched values.
 func ScanSecrets(text string) map[string]int {
@@ -347,9 +542,18 @@ func ScanSecrets(text string) map[string]int {
 	if text == "" {
 		return hits
 	}
-	for _, p := range secretPatterns {
-		if n := len(p.re.FindAllStringIndex(text, -1)); n > 0 {
-			hits[p.name] = n
+	// One pass over a bounded window: running a separate regexp per pattern
+	// for the whole prompt measured ~4 ms per 64 KB, which is far too slow for
+	// the request path.
+	seen := text
+	if len(seen) > scanWindow {
+		seen = seen[len(seen)-scanWindow:]
+	}
+	for i := 0; i < len(seen); i++ {
+		for _, p := range secretPatterns {
+			if p.matches(seen, i) {
+				hits[p.name]++
+			}
 		}
 	}
 	return hits
