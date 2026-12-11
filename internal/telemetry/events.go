@@ -5,24 +5,25 @@ import "time"
 // TurnRecord is the sanitized per-turn metadata written to validation.jsonl.
 // Raw prompts, tool arguments, and secret values are never stored.
 type TurnRecord struct {
-	Timestamp         time.Time      `json:"timestamp"`
-	SessionID         string         `json:"session_id"`
-	Provider          string         `json:"provider"` // anthropic | openai
-	Model             string         `json:"model"`
-	StatusCode        int            `json:"status_code"`
-	Stream            bool           `json:"stream"`
-	DurationMS        int64          `json:"duration_ms"`
-	InputTokens       int            `json:"input_tokens"`
-	CacheReadTokens   int            `json:"cache_read_tokens"`
-	CacheWriteTokens  int            `json:"cache_write_tokens"`
-	OutputTokens      int            `json:"output_tokens"`
-	ToolNamesInvoked  []string       `json:"tool_names_invoked"`
-	ToolTargetPaths   []string       `json:"tool_target_paths"`
-	ErrorSignatures   []string       `json:"error_signatures"`
-	SecretPatternHits map[string]int `json:"secret_pattern_hits"` // pattern type -> count
-	IsReadOnly        bool           `json:"is_read_only"`
-	CostUSD           float64        `json:"cost_usd"`
-	CostSource        string         `json:"cost_source,omitempty"` // pricing_table | fallback | upstream
+	Timestamp            time.Time      `json:"timestamp"`
+	SessionID            string         `json:"session_id"`
+	Provider             string         `json:"provider"` // anthropic | openai
+	Model                string         `json:"model"`
+	StatusCode           int            `json:"status_code"`
+	Stream               bool           `json:"stream"`
+	DurationMS           int64          `json:"duration_ms"`
+	InputTokens          int            `json:"input_tokens"`
+	CacheReadTokens      int            `json:"cache_read_tokens"`
+	CacheWriteTokens     int            `json:"cache_write_tokens"`
+	OutputTokens         int            `json:"output_tokens"`
+	ToolNamesInvoked     []string       `json:"tool_names_invoked"`
+	ToolTargetPaths      []string       `json:"tool_target_paths"`
+	ErrorSignatures      []string       `json:"error_signatures"`
+	ErrorSignatureHashes []string       `json:"error_signature_hashes,omitempty"`
+	SecretPatternHits    map[string]int `json:"secret_pattern_hits"` // pattern type -> count
+	IsReadOnly           bool           `json:"is_read_only"`
+	CostUSD              float64        `json:"cost_usd"`
+	CostSource           string         `json:"cost_source,omitempty"` // pricing_table | fallback | upstream
 	// BaselineModel is the frontier model this turn displaced when it was
 	// served by a cheaper tier. Empty means there is no routing counterfactual.
 	BaselineModel string `json:"baseline_model,omitempty"`

@@ -87,7 +87,10 @@ make build
 # → bin/agentguard
 
 # Instant historical audit (if you already use Claude Code)
-./bin/agentguard report --import-claude-logs
+./bin/agentguard report
+
+# Or choose a transcript/directory and time range
+./bin/agentguard report --path ~/.claude/projects --agent claude --since 7d
 
 # Or run the sample scorecard
 ./bin/agentguard report --file testdata/sample_validation.jsonl
@@ -156,7 +159,9 @@ Built-in pricing entries also carry each model's context window (200k for Claude
 
 Send the token in `X-Agentguard-Token` or `Authorization: Bearer <token>`; requests without it get `401`. A cancelled turn is recorded with the error signature `stream cancelled by agentguard`. Use `--control URL` when the proxy listens on a non-default address.
 
-ANSI colors are used only for terminal output and can be disabled with `NO_COLOR` (or `TERM=dumb`). Detailed loop sub-scores and navigable findings are not implemented yet.
+By default, proxy routes accept only `localhost`, `127.0.0.1`, or `[::1]` Host values on the configured port, and reject non-loopback `Origin` headers. If `allow_non_loopback: true` is enabled in `~/.agentguard/config.yaml`, every proxy request must also include the same control token; `validate` prints a warning because this exposes the upstream through the network. Stored error signatures redact credential patterns, home-directory paths, email addresses, bearer tokens, long encoded values, and URL query strings; a stable hash supports repeat matching without storing the raw signature.
+
+ANSI colors are used only for terminal output and can be disabled with `NO_COLOR` (or `TERM=dumb`). Secret-pattern counts are indicators for review, not confirmation that a secret was exposed.
 
 ### Agent tree
 
@@ -180,11 +185,18 @@ Sessions with no evidence stay under the launch directory, or are grouped as `un
 ### `report` flags
 
 ```text
---file PATH              validation.jsonl to analyze
---import-claude-logs     scan ~/.claude/projects/**/*.jsonl
+--file PATH              validation.jsonl capture to analyze (explicitly selects proxy trace mode)
+--path PATH              Claude JSONL transcript file or directory (defaults to auto-discovery)
+--import-claude-logs     optional alias for Claude import; no value auto-discovers
+--agent claude           importer selection (other agents are not yet supported)
+--since DATE|7d|30d      include turns since this date or duration
+--until DATE|7d|30d      include turns through this date or duration
+--project TEXT           only import paths containing this substring
 --json                   emit scorecard as JSON
---threshold FLOAT        Go/No-Go threshold % (default 20)
+--threshold FLOAT        preventable-spend threshold % (default 20)
 ```
+
+Transcript reports analyze turns incrementally rather than retaining every imported turn. Resource limits include 10,000 files/sessions, 100,000 directory entries and message keys/unique secret fingerprints/loop signals, 10,000,000 lines, 512 MiB per file and 1 GiB total, plus bounds on content, identifiers, tool calls, and error signatures. Oversized content and exhausted limits return actionable errors. Turns within each session must be chronological. If a directory scan reports out-of-order turns, rerun with `--path` set to one session `.jsonl` file or narrow the import; `--project` filters by a substring of the path, not a shell wildcard. Review scorecards locally, especially secret-pattern hits and unknown-model pricing. The CLI report path uses the streaming analyzer. The legacy Go slice-returning importer is separately capped at 100,000 returned turns; use `AnalyzeClaudeLogs` for streaming analysis.
 
 ---
 
@@ -248,7 +260,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for PR guidelines, [SECURITY.md](SECURITY
 
 Phase 0 is intentionally minimal so the community can:
 
-1. Run `report --import-claude-logs` on real history
+1. Run `report` to auto-discover Claude Code history, or pass `--path <file|directory>`
 2. Share anonymized scorecards
 3. Decide whether the later phases are worth building
 

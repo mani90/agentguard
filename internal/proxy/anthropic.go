@@ -348,14 +348,7 @@ func rawText(raw json.RawMessage) string {
 
 // NormalizeErrorSignature produces a stable, low-cardinality error key.
 func NormalizeErrorSignature(s string) string {
-	s = strings.ToLower(strings.TrimSpace(s))
-	if s == "" {
-		return ""
-	}
-	s = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(s)
-	for strings.Contains(s, "  ") {
-		s = strings.ReplaceAll(s, "  ", " ")
-	}
+	s = normalizeSignatureWhitespace(redactSignature(s))
 	if len(s) > 200 {
 		s = s[:200]
 	}

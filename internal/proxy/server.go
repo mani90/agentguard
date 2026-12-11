@@ -34,12 +34,13 @@ const (
 
 // Options configures a Server. Zero values select production defaults.
 type Options struct {
-	AnthropicURL string
-	OpenAIURL    string
-	MaxBodyBytes int64
-	Transport    http.RoundTripper
-	Control      *control.Registry
-	ControlToken string
+	AnthropicURL     string
+	OpenAIURL        string
+	MaxBodyBytes     int64
+	Transport        http.RoundTripper
+	Control          *control.Registry
+	ControlToken     string
+	AllowNonLoopback bool
 	// AgentKey locates this capture inside its tree; recorded on every turn
 	// so the monitor can rebuild parent/child relationships.
 	AgentKey string
@@ -51,16 +52,17 @@ type accKey struct{}
 
 // Server is the Phase 0 localhost proxy.
 type Server struct {
-	addr         string
-	recorder     Recorder
-	verbose      bool
-	maxBodyBytes int64
-	anthropic    *httputil.ReverseProxy
-	openaiRP     *httputil.ReverseProxy
-	httpSrv      *http.Server
-	control      *control.Registry
-	controlToken string
-	agentKey     string
+	addr             string
+	recorder         Recorder
+	verbose          bool
+	maxBodyBytes     int64
+	anthropic        *httputil.ReverseProxy
+	openaiRP         *httputil.ReverseProxy
+	httpSrv          *http.Server
+	control          *control.Registry
+	controlToken     string
+	allowNonLoopback bool
+	agentKey         string
 }
 
 // NewServer builds a Server with production defaults.
@@ -92,13 +94,14 @@ func NewServerWithOptions(addr string, rec Recorder, verbose bool, opts Options)
 		rec = &guardedRecorder{rec: rec}
 	}
 	s := &Server{
-		addr:         addr,
-		recorder:     rec,
-		verbose:      verbose,
-		maxBodyBytes: opts.MaxBodyBytes,
-		control:      opts.Control,
-		controlToken: opts.ControlToken,
-		agentKey:     strings.TrimSpace(opts.AgentKey),
+		addr:             addr,
+		recorder:         rec,
+		verbose:          verbose,
+		maxBodyBytes:     opts.MaxBodyBytes,
+		control:          opts.Control,
+		controlToken:     opts.ControlToken,
+		allowNonLoopback: opts.AllowNonLoopback,
+		agentKey:         strings.TrimSpace(opts.AgentKey),
 	}
 	s.anthropic = newReverseProxy(opts.AnthropicURL, opts.Transport, verbose)
 	s.openaiRP = newReverseProxy(opts.OpenAIURL, opts.Transport, verbose)
@@ -182,10 +185,55 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
+func (s *Server) validProxyHost(authority string) bool {
+	host, port := authority, ""
+	if parsedHost, parsedPort, err := net.SplitHostPort(authority); err == nil {
+		host, port = parsedHost, parsedPort
+	} else if strings.HasPrefix(authority, "[") && strings.HasSuffix(authority, "]") {
+		host = strings.TrimSuffix(strings.TrimPrefix(authority, "["), "]")
+	}
+	if !isAllowedLoopbackHost(host) {
+		return false
+	}
+	_, configuredPort, err := net.SplitHostPort(s.addr)
+	if err == nil && configuredPort != "" && configuredPort != "0" && port != configuredPort {
+		return false
+	}
+	return true
+}
+
+func validLoopbackOrigin(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return true
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return false
+	}
+	return isAllowedLoopbackHost(u.Hostname())
+}
+
+func isAllowedLoopbackHost(host string) bool {
+	switch strings.ToLower(strings.Trim(host, "[]")) {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	provider, kind, ok := route(r.URL.Path)
 	if !ok {
 		http.Error(w, "unsupported path", http.StatusNotFound)
+		return
+	}
+	if (!s.allowNonLoopback && !s.validProxyHost(r.Host)) || !validLoopbackOrigin(r.Header.Get("Origin")) {
+		http.Error(w, "proxy requests must come from a loopback origin", http.StatusForbidden)
+		return
+	}
+	if s.allowNonLoopback && !control.Authorized(r, s.controlToken) {
+		http.Error(w, "proxy authentication required", http.StatusUnauthorized)
 		return
 	}
 	start := time.Now()
@@ -277,6 +325,9 @@ func (s *Server) Start() error {
 
 // Run serves until ctx is cancelled, then drains in-flight requests.
 func (s *Server) Run(ctx context.Context) error {
+	if s.allowNonLoopback && strings.TrimSpace(s.controlToken) == "" {
+		return errors.New("allow_non_loopback requires a proxy authentication token")
+	}
 	ln, err := net.Listen("tcp", s.addr)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", s.addr, err)

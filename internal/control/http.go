@@ -59,6 +59,11 @@ func Handler(registry *Registry, token string) http.Handler {
 	return mux
 }
 
+// Authorized reports whether a request presents the configured control token.
+func Authorized(r *http.Request, token string) bool {
+	return authorized(r, token)
+}
+
 func authorized(r *http.Request, token string) bool {
 	if token == "" {
 		return false

@@ -118,26 +118,27 @@ func (m *turnMeta) addError(sig string) {
 
 func (m *turnMeta) toRecord(u tokenUsage, statusCode int, dur time.Duration) telemetry.TurnRecord {
 	tr := telemetry.TurnRecord{
-		Timestamp:         time.Now().UTC(),
-		SessionID:         m.sessionID,
-		Provider:          m.provider,
-		Model:             m.model,
-		StatusCode:        statusCode,
-		Stream:            m.stream,
-		DurationMS:        dur.Milliseconds(),
-		InputTokens:       u.input,
-		CacheReadTokens:   u.cacheRead,
-		CacheWriteTokens:  u.cacheWrite,
-		OutputTokens:      u.output,
-		ToolNamesInvoked:  append([]string{}, m.toolNames...),
-		ToolTargetPaths:   append([]string{}, m.toolPaths...),
-		ErrorSignatures:   append([]string{}, m.errSigs...),
-		SecretPatternHits: copyHits(m.secretHits),
-		IsReadOnly:        telemetry.IsReadOnlyTools(m.toolNames),
-		RawRequestID:      m.requestID,
-		AgentKey:          m.agentKey,
-		AgentWorkspace:    m.agentWorkspace,
-		AgentParent:       m.agentParent,
+		Timestamp:            time.Now().UTC(),
+		SessionID:            m.sessionID,
+		Provider:             m.provider,
+		Model:                m.model,
+		StatusCode:           statusCode,
+		Stream:               m.stream,
+		DurationMS:           dur.Milliseconds(),
+		InputTokens:          u.input,
+		CacheReadTokens:      u.cacheRead,
+		CacheWriteTokens:     u.cacheWrite,
+		OutputTokens:         u.output,
+		ToolNamesInvoked:     append([]string{}, m.toolNames...),
+		ToolTargetPaths:      append([]string{}, m.toolPaths...),
+		ErrorSignatures:      append([]string{}, m.errSigs...),
+		ErrorSignatureHashes: appendSignatureHashes(m.errSigs),
+		SecretPatternHits:    copyHits(m.secretHits),
+		IsReadOnly:           telemetry.IsReadOnlyTools(m.toolNames),
+		RawRequestID:         m.requestID,
+		AgentKey:             m.agentKey,
+		AgentWorkspace:       m.agentWorkspace,
+		AgentParent:          m.agentParent,
 	}
 	tr.CostUSD = config.CostUSD(m.model, u.input, u.cacheRead, u.cacheWrite, u.output)
 	tr.CostSource = "fallback"
@@ -213,6 +214,7 @@ type requestHeaders struct {
 // readRequestHeaders scans the top-level object and copies the wanted fields.
 func readRequestHeaders(body []byte, wantMeta bool) requestHeaders {
 	h := requestHeaders{}
+	streamSeen := false
 	dec := json.NewDecoder(bytes.NewReader(body))
 	opening, err := dec.Token()
 	if err != nil || stringOf(opening) != "{" {
@@ -239,6 +241,7 @@ func readRequestHeaders(body []byte, wantMeta bool) requestHeaders {
 				return h
 			}
 			h.Stream = b
+			streamSeen = true
 		case "prompt_cache_key", "user", "metadata":
 			// The first identifying value wins, matching the session rules.
 			if !wantMeta || h.Identified {
@@ -261,7 +264,9 @@ func readRequestHeaders(body []byte, wantMeta bool) requestHeaders {
 			// Everything is known; only the trailing stream flag can still be
 			// missing, and reading it is cheaper than skipping the rest.
 			h.Partial = true
-			h.Stream = peekStream(dec)
+			if !streamSeen {
+				h.Stream = peekStream(dec)
+			}
 			return h
 		}
 	}

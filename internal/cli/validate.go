@@ -74,17 +74,21 @@ to a JSONL file for later scoring. Fail-open is always enabled.`,
 
 			out := cmd.OutOrStdout()
 			printValidateStartup(out, cfg.ListenAddr, rec.Path(), cfg.AnthropicUpstreamURL, cfg.OpenAIUpstreamURL, cfg.FailOpen)
+			if cfg.AllowNonLoopback {
+				fmt.Fprintln(out, "WARNING: non-loopback proxy exposure is enabled; every proxy request requires the control token.")
+			}
 
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
 			srv := proxy.NewServerWithOptions(cfg.ListenAddr, rec, cfg.Verbose, proxy.Options{
-				AnthropicURL: cfg.AnthropicUpstreamURL,
-				OpenAIURL:    cfg.OpenAIUpstreamURL,
-				MaxBodyBytes: cfg.MaxBodyBytes,
-				Control:      control.NewRegistry(),
-				ControlToken: controlToken,
-				AgentKey:     agentKey,
+				AnthropicURL:     cfg.AnthropicUpstreamURL,
+				OpenAIURL:        cfg.OpenAIUpstreamURL,
+				MaxBodyBytes:     cfg.MaxBodyBytes,
+				Control:          control.NewRegistry(),
+				ControlToken:     controlToken,
+				AllowNonLoopback: cfg.AllowNonLoopback,
+				AgentKey:         agentKey,
 			})
 			runErr := srv.Run(ctx)
 			closeErr := rec.Close()
