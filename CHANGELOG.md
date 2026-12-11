@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Claude transcript reporting with auto-discovery, explicit file/directory selection, agent/date/project filters, secret-pattern scanning, and streaming scorecard analysis with bounded importer state and actionable limit errors
+- Per-session first-seen secret-fingerprint attribution to the next assistant turn, plus bounded handling of malformed/oversized transcript lines
 - Inspector loop sub-scores: `LOOP L n% cycle n% err n%` breaks repeated-signal risk into the components the monitor can observe, names the repeated tool+target or error signature and its run length, and shows the same block in the line inspector
 - Navigable `FINDINGS` list in the `top` inspector: security and error events newest-first with timestamps, `⏎`/`Tab` to focus, `j`/`k` to walk them, a wrapped detail line for the selected event, and `Esc` to return to the session list
 - Release pipeline (`.github/workflows/release.yml`, `.goreleaser.yaml`): tagged releases publish GitHub archives (macOS, Linux, Windows on amd64/arm64), raw binaries, `deb`/`rpm`/`apk`/Arch packages, checksums, SPDX SBOMs, and build provenance attestations
@@ -26,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial Phase 0 open-source release preparation
 
 ### Fixed
+- Persisted proxy and imported error signatures now redact credentials, private paths, email addresses, bearer tokens, encoded values, and URL query strings while retaining stable hashes for repeat matching
+- Proxy Host and Origin validation now rejects non-local origins by default; non-loopback exposure requires a control token on every proxy route
 - SSE tee now preserves frames split at arbitrary read boundaries and flushes trailing frames
 - Anthropic usage merge no longer zeroes input/cache tokens on `message_delta`; streamed tool inputs are accumulated
 - OpenAI `/v1/responses` SSE parsed; cached prompt tokens billed once at the cache rate; `include_usage` injected for streaming chat

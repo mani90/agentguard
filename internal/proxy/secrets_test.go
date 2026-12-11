@@ -1,6 +1,9 @@
 package proxy
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestScanSecretsNeverStoresRaw(t *testing.T) {
 	text := `Here is a key sk-abcdefghijklmnopqrstuvwxyz123456 and AKIAIOSFODNN7EXAMPLE and ghp_abcdefghijklmnopqrstuvwxyz1234567890 and .env file`
@@ -29,5 +32,51 @@ func TestNormalizeErrorSignature(t *testing.T) {
 	s := NormalizeErrorSignature("  exit status 1:  undefined: Foo  \n")
 	if s == "" {
 		t.Fatal("empty")
+	}
+}
+
+func TestNormalizeErrorSignatureRedactsSensitiveValues(t *testing.T) {
+	cases := []struct {
+		name   string
+		secret string
+	}{
+		{"anthropic key", "sk-ant-abcdefghijklmnopqrstuvwxyz123456"},
+		{"openai key", "sk-abcdefghijklmnopqrstuvwxyz1234567890"},
+		{"aws key", "AKIAIOSFODNN7EXAMPLE"},
+		{"github token", "ghp_abcdefghijklmnopqrstuvwxyz1234567890"},
+		{"slack token", "xoxb-" + "1234567890" + "-" + "abcdefghijklmnop"},
+		{"private key block", "-----BEGIN RSA PRIVATE KEY-----\nsecret-private-key-material\n-----END RSA PRIVATE KEY-----"},
+		{"bearer token", "Bearer abcdefghijklmnopqrstuvwxyz123456"},
+		{"mac home path", "/Users/alice/private/config.go"},
+		{"linux home path", "/home/bob/.ssh/id_rsa"},
+		{"windows home path", `C:\Users\charlie\secrets.txt`},
+		{"email", "alice@example.com"},
+		{"url query", "https://example.com/path?token=privatevalue"},
+		{"long hex", "0123456789abcdef0123456789abcdef"},
+		{"long base64", "abcdefghijklmnopqrstuvwxyz123456"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := NormalizeErrorSignature("failed: " + tc.secret)
+			if strings.Contains(strings.ToLower(got), strings.ToLower(tc.secret)) {
+				t.Fatalf("signature retained sensitive value %q: %s", tc.secret, got)
+			}
+			if (tc.name == "mac home path" && strings.Contains(got, "alice")) ||
+				(tc.name == "linux home path" && strings.Contains(got, "bob")) ||
+				(tc.name == "windows home path" && strings.Contains(got, "charlie")) {
+				t.Fatalf("signature retained home-directory username: %s", got)
+			}
+		})
+	}
+}
+
+func TestErrorSignatureHashIsStableAfterRedaction(t *testing.T) {
+	first := hashErrorSignature("failed for sk-ant-abcdefghijklmnopqrstuvwxyz123456")
+	second := hashErrorSignature("FAILED for sk-ant-zyxwvutsrqponmlkjihgfedcba654321")
+	if first == "" || first != second {
+		t.Fatalf("redacted equivalent signatures should hash identically: %q != %q", first, second)
+	}
+	if got := hashErrorSignature("a different failure"); got == first {
+		t.Fatal("different signatures unexpectedly have the same hash")
 	}
 }

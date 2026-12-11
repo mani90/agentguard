@@ -409,9 +409,17 @@ func signalKeys(t telemetry.TurnRecord) map[string]bool {
 		}
 		keys["tool:"+name+"\x00"+path] = true
 	}
-	for _, err := range t.ErrorSignatures {
-		if err != "" {
-			keys["err:"+err] = true
+	if len(t.ErrorSignatureHashes) > 0 {
+		for _, hash := range t.ErrorSignatureHashes {
+			if hash != "" {
+				keys["err:"+hash] = true
+			}
+		}
+	} else {
+		for _, err := range t.ErrorSignatures {
+			if err != "" {
+				keys["err:"+err] = true
+			}
 		}
 	}
 	return keys

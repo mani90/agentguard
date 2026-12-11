@@ -82,6 +82,101 @@ func TestTopOnceRendersTrace(t *testing.T) {
 	}
 }
 
+func TestReportNoArgsAutoDiscoversClaudeLogs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".claude", "projects", "project")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"assistant","timestamp":"2026-12-01T10:00:00Z","sessionId":"s","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":2},"content":[]}}`
+	if err := os.WriteFile(filepath.Join(root, "session.jsonl"), []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newReportCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "TURNS") || !strings.Contains(out.String(), "1") {
+		t.Fatalf("expected discovered scorecard, got: %s", out.String())
+	}
+}
+
+func TestReportNoArgsMissingLogsIsHelpful(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cmd := newReportCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("no logs should be a helpful success: %v", err)
+	}
+	if !strings.Contains(out.String(), filepath.Join(os.Getenv("HOME"), ".claude", "projects")) || !strings.Contains(out.String(), "--path") {
+		t.Fatalf("missing searched path/help: %s", out.String())
+	}
+}
+
+func TestReportPathFileAndLegacyImportFlag(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, ".claude", "projects", "p")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"assistant","timestamp":"2026-12-01T10:00:00Z","sessionId":"s","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":2},"content":[]}}`
+	path := filepath.Join(root, "session.jsonl")
+	if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--path", path, "--json"}, {"--import-claude-logs", "--json"}} {
+		cmd := newReportCmd()
+		cmd.SetArgs(args)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(io.Discard)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("args %v: %v", args, err)
+		}
+		var card map[string]any
+		if err := json.Unmarshal(out.Bytes(), &card); err != nil {
+			t.Fatalf("args %v: invalid output %q: %v", args, out.String(), err)
+		}
+		if got := card["total_turns"].(float64); got != 1 {
+			t.Fatalf("args %v: turns %v", args, got)
+		}
+	}
+}
+
+func TestReportPathAndFilters(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session.jsonl")
+	lines := []string{
+		`{"type":"assistant","timestamp":"2026-12-01T10:00:00Z","sessionId":"s","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":2},"content":[]}}`,
+		`{"type":"assistant","timestamp":"2026-12-03T10:00:00Z","sessionId":"s","message":{"model":"claude-sonnet-4","usage":{"input_tokens":20,"output_tokens":3},"content":[]}}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newReportCmd()
+	cmd.SetArgs([]string{"--path", dir, "--agent", "claude", "--since", "2026-12-02", "--until", "2026-12-03", "--json"})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var card map[string]any
+	if err := json.Unmarshal(out.Bytes(), &card); err != nil {
+		t.Fatalf("invalid JSON %q: %v", out.String(), err)
+	}
+	if got := card["total_turns"].(float64); got != 1 {
+		t.Fatalf("filtered turns = %v", got)
+	}
+}
+
 func TestReportJSONFlag(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "validation.jsonl")
