@@ -94,6 +94,10 @@ make build
 
 # Or run the sample scorecard
 ./bin/agentguard report --file testdata/sample_validation.jsonl
+
+# Share an aggregate, privacy-scrubbed scorecard
+./bin/agentguard report --share
+./bin/agentguard report --share --json
 ```
 
 ### Live capture
@@ -128,9 +132,9 @@ Then point Claude Code at agentguard, not directly at OmniRoute, so agentguard c
 ANTHROPIC_BASE_URL=http://127.0.0.1:4000 claude
 ```
 
-Claude's auth header is forwarded to the configured upstream. Alternatively, set `AGENT_GUARD_ANTHROPIC_UPSTREAM_URL` or `AGENT_GUARD_OPENAI_UPSTREAM_URL`, or pass `--anthropic-upstream URL` / `--openai-upstream URL` to `validate`. Precedence is defaults → YAML → environment → CLI flags. Upstreams must be absolute HTTP(S) base URLs without credentials or query parameters.
+Claude's auth header is forwarded to the configured upstream. Alternatively, set `AGENT_FUSE_ANTHROPIC_UPSTREAM_URL` or `AGENT_FUSE_OPENAI_UPSTREAM_URL`, or pass `--anthropic-upstream URL` / `--openai-upstream URL` to `validate`. Precedence is defaults → YAML → environment → CLI flags. Upstreams must be absolute HTTP(S) base URLs without credentials or query parameters.
 
-When OmniRoute returns `X-OmniRoute-Response-Cost`, agentguard records that per-request gateway estimate (including routing aliases) instead of applying a generic local rate. Otherwise it uses the built-in/custom pricing table; unknown models are flagged and use the documented fallback. OmniRoute reports zero for both free and unpriced models, so an unknown model with a zero header remains flagged for review.
+When OmniRoute returns `X-OmniRoute-Response-Cost`, agentguard records that per-request gateway estimate (including routing aliases) instead of applying a local rate. Otherwise it uses the built-in/custom pricing table; unknown models are flagged and remain unpriced rather than receiving an invented fallback. OmniRoute reports zero for both free and unpriced models, so an unknown model with a zero header remains flagged for review.
 
 Built-in pricing entries also carry each model's context window (200k for Claude, 128k–400k for OpenAI tiers, 128k for Ollama). A custom pricing file may set `context: 200000` per model; windows that are not configured are reported as unavailable rather than guessed.
 
@@ -159,7 +163,7 @@ Built-in pricing entries also carry each model's context window (200k for Claude
 
 Send the token in `X-Agentguard-Token` or `Authorization: Bearer <token>`; requests without it get `401`. A cancelled turn is recorded with the error signature `stream cancelled by agentguard`. Use `--control URL` when the proxy listens on a non-default address.
 
-By default, proxy routes accept only `localhost`, `127.0.0.1`, or `[::1]` Host values on the configured port, and reject non-loopback `Origin` headers. If `allow_non_loopback: true` is enabled in `~/.agentguard/config.yaml`, every proxy request must also include the same control token; `validate` prints a warning because this exposes the upstream through the network. Stored error signatures redact credential patterns, home-directory paths, email addresses, bearer tokens, long encoded values, and URL query strings; a stable hash supports repeat matching without storing the raw signature.
+By default, proxy routes accept only `localhost`, `127.0.0.1`, or `[::1]` Host values on the configured port, and reject non-loopback `Origin` headers. If `allow_non_loopback: true` is enabled in `~/.agentguard/config.yaml`, every proxy request must also include the same control token; `validate` prints a warning because this exposes the upstream through the network. Stored error signatures redact credential patterns, home-directory paths, email addresses, bearer tokens, long encoded values, and URL query strings; a stable hash supports repeat matching without storing the raw signature. Tool target paths are stored only as `sha256:` hashes in both live captures and imported transcripts.
 
 ANSI colors are used only for terminal output and can be disabled with `NO_COLOR` (or `TERM=dumb`). Secret-pattern counts are indicators for review, not confirmation that a secret was exposed.
 
@@ -190,13 +194,16 @@ Sessions with no evidence stay under the launch directory, or are grouped as `un
 --import-claude-logs     optional alias for Claude import; no value auto-discovers
 --agent claude           importer selection (other agents are not yet supported)
 --since DATE|7d|30d      include turns since this date or duration
---until DATE|7d|30d      include turns through this date or duration
+--until YYYY-MM-DD       include turns through this date
 --project TEXT           only import paths containing this substring
 --json                   emit scorecard as JSON
+--share                  emit a sanitized aggregate scorecard safe to share
 --threshold FLOAT        preventable-spend threshold % (default 20)
 ```
 
-Transcript reports analyze turns incrementally rather than retaining every imported turn. Resource limits include 10,000 files/sessions, 100,000 directory entries and message keys/unique secret fingerprints/loop signals, 10,000,000 lines, 512 MiB per file and 1 GiB total, plus bounds on content, identifiers, tool calls, and error signatures. Oversized content and exhausted limits return actionable errors. Turns within each session must be chronological. If a directory scan reports out-of-order turns, rerun with `--path` set to one session `.jsonl` file or narrow the import; `--project` filters by a substring of the path, not a shell wildcard. Review scorecards locally, especially secret-pattern hits and unknown-model pricing. The CLI report path uses the streaming analyzer. The legacy Go slice-returning importer is separately capped at 100,000 returned turns; use `AnalyzeClaudeLogs` for streaming analysis.
+`report --share` (with text or `--json`) emits a privacy-scrubbed aggregate scorecard suitable for pasting publicly. It contains only aggregate counts and metrics; it never includes transcript paths, project names, session IDs, prompts, tool contents, error text, or secret values. Free-form model names and rendered output are scrubbed for credentials, identifiers, home/absolute paths, email addresses, and query strings, and text share output is plain (no ANSI escapes). In share mode, missing-log and error messages also omit local paths.
+
+Transcript reports analyze turns incrementally rather than retaining every imported turn. Resource limits include 10,000 files/sessions, 100,000 directory entries and message keys/unique secret fingerprints/loop signals, 10,000,000 lines, 512 MiB per file and 1 GiB total, plus bounds on content, identifiers, tool calls, and error signatures. Oversized content and exhausted limits return actionable errors. Turns within each session must be chronological; Claude subagent transcripts are scoped to their own `<parent>:agent:<id>` sessions, and streamed assistant blocks sharing one message ID are merged before scoring. If a single transcript itself has out-of-order timestamps, narrow the import with `--path`; `--project` filters by a substring of the path, not a shell wildcard. Review scorecards locally, especially secret-pattern hits and unknown-model pricing. The CLI report path uses the streaming analyzer. The legacy Go slice-returning importer is separately capped at 100,000 returned turns; use `AnalyzeClaudeLogs` for streaming analysis.
 
 ---
 
@@ -209,19 +216,20 @@ PHASE 0  ·  OFFLINE TRACE ANALYSIS
 CAPTURE
   TURNS              8                   TOTAL SPEND        $0.9955
   TOKENS             input 229,200   cache read 50,000   cache write 1,300   output 4,355
+  SESSIONS           3 session(s)  2026-11-30T10:00:01Z → 2026-11-30T10:03:00Z
 ────────────────────────────────────────────────────────────────────────────────────────
 FINDINGS
-  LOOP SEQUENCES     2                   LOOP WASTE         $0.1512
+  LOOP SEQUENCES     2                   LOOP WASTE         $0.2995
   FRONTIER READ      3                   ROUTING SAVE       $0.2921
   SECRET TURNS       1                   COST HEADERS       none
 ────────────────────────────────────────────────────────────────────────────────────────
 DECISION
-  PREVENTABLE SPEND  44.53%              THRESHOLD          20%
-  VERDICT            ● GO
+  PREVENTABLE SPEND  59.43%              THRESHOLD          20%
+  VERDICT            ● INSUFFICIENT DATA
   RISK FLAG          secret exposure detected; inspect sanitized counts
 ```
 
-Sections separate capture totals, waste/routing/security findings, and the Go/No-Go decision. The scorecard uses ANSI color on terminals and plain text when piped or when `NO_COLOR` is set.
+This checked-in sample is historical and does not meet the current evidence floor. The confirmed A7 rules require at least 50 turns across 3 nonblank sessions, preventable spend of at least $5 API-equivalent, and a preventable percentage at or above the selected threshold (20% by default); there is no 1M-token alternative. Smaller samples report `INSUFFICIENT DATA`. The dollar floor is evaluated against uncapped loop waste plus routing savings, while the displayed preventable percentage is capped at total spend. Sections separate capture totals, waste/routing/security findings, and the verdict. The scorecard uses ANSI color on terminals and plain text when piped or when `NO_COLOR` is set.
 
 ---
 
@@ -261,7 +269,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for PR guidelines, [SECURITY.md](SECURITY
 Phase 0 is intentionally minimal so the community can:
 
 1. Run `report` to auto-discover Claude Code history, or pass `--path <file|directory>`
-2. Share anonymized scorecards
+2. Share anonymized scorecards with `agentguard report --share`
 3. Decide whether the later phases are worth building
 
 If you publish a scorecard (HN, Reddit, X, Discussions), link it back — real numbers are the best form of traction.

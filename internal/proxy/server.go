@@ -63,6 +63,7 @@ type Server struct {
 	controlToken     string
 	allowNonLoopback bool
 	agentKey         string
+	sessions         *sessionTracker
 }
 
 // NewServer builds a Server with production defaults.
@@ -102,6 +103,7 @@ func NewServerWithOptions(addr string, rec Recorder, verbose bool, opts Options)
 		controlToken:     opts.ControlToken,
 		allowNonLoopback: opts.AllowNonLoopback,
 		agentKey:         strings.TrimSpace(opts.AgentKey),
+		sessions:         newSessionTracker(),
 	}
 	s.anthropic = newReverseProxy(opts.AnthropicURL, opts.Transport, verbose)
 	s.openaiRP = newReverseProxy(opts.OpenAIURL, opts.Transport, verbose)
@@ -258,9 +260,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	var acc turnAccumulator
 	switch provider {
 	case "anthropic":
-		acc = newAnthropicAccumulator(body)
+		acc = newAnthropicAccumulatorWithTracker(body, s.sessions)
 	case "openai":
-		acc = newOpenAIAccumulator(body, kind == "responses")
+		acc = newOpenAIAccumulatorWithTracker(body, kind == "responses", s.sessions)
 	}
 
 	if s.agentKey != "" && kind != "count_tokens" {

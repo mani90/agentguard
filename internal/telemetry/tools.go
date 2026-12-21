@@ -1,7 +1,10 @@
 package telemetry
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 )
 
@@ -50,6 +53,17 @@ func ToolPath(input map[string]any) string {
 		}
 	}
 	return ""
+}
+
+// HashToolPath replaces a filesystem target with a stable, non-reversible
+// identifier before a turn record is persisted or displayed.
+func HashToolPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	h := sha256.Sum256([]byte(filepath.Clean(path)))
+	return "sha256:" + hex.EncodeToString(h[:])
 }
 
 // ToolPathFromJSON extracts a filesystem target from raw tool arguments.

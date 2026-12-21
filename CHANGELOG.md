@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `agentguard report --share` (text and `--json`): privacy-scrubbed aggregate scorecard safe to share; omits paths/projects/session IDs/prompts and scrubs free-form fields and output for credentials, IDs, and absolute paths, with plain text output
 - Claude transcript reporting with auto-discovery, explicit file/directory selection, agent/date/project filters, secret-pattern scanning, and streaming scorecard analysis with bounded importer state and actionable limit errors
 - Per-session first-seen secret-fingerprint attribution to the next assistant turn, plus bounded handling of malformed/oversized transcript lines
 - Inspector loop sub-scores: `LOOP L n% cycle n% err n%` breaks repeated-signal risk into the components the monitor can observe, names the repeated tool+target or error signature and its run length, and shows the same block in the line inspector
@@ -28,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial Phase 0 open-source release preparation
 
 ### Fixed
+- Live proxy tool target paths are now persisted only as `sha256:` hashes, matching the importer
+- Claude transcript import merges streamed assistant content blocks sharing one message ID and scopes subagent transcripts to distinct `parent:agent:<id>` sessions so real directory imports complete chronologically
 - Persisted proxy and imported error signatures now redact credentials, private paths, email addresses, bearer tokens, encoded values, and URL query strings while retaining stable hashes for repeat matching
 - Proxy Host and Origin validation now rejects non-local origins by default; non-loopback exposure requires a control token on every proxy route
 - SSE tee now preserves frames split at arbitrary read boundaries and flushes trailing frames
@@ -35,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - OpenAI `/v1/responses` SSE parsed; cached prompt tokens billed once at the cache rate; `include_usage` injected for streaming chat
 - Loop detection is per-session and consecutive; each wasted turn is priced once and excluded from routing savings
 - Secret patterns tightened and only newly created content is scanned; Claude Code import reads the nested `message` object
-- Pricing lookup is deterministic (longest prefix) with a documented fallback for unknown models
+- Pricing lookup is deterministic at separator boundaries; unknown models remain unpriced and are reported for review
 - Config is strict, loopback-only by default, size-limited, and has sane HTTP timeouts
 - Recorder drains asynchronously and writes `0600` files in a `0700` directory
 - Interactive inspector stays open while idle; raw key reads no longer time out and look like EOF
@@ -47,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `validate` startup panel now prints the `CONTROL` endpoint alongside the listen address
 
 ### Changed
+- README and `.env.example` now match the shipped `AGENT_FUSE_*` upstream env vars, report flags, confirmed A7 floors, share-safe output, and live/import privacy behavior
 - Non-interactive `top` snapshots now use the inspector's colorized header/table style, aligned columns, grouped token/security/error details, and comma-grouped token counts; terminal clears are emitted only for terminal output
 - Validation Scorecards now use the same colorized, sectioned layout as `top`, with capture/findings/decision blocks, Go/Hold verdict badges, and comma-grouped token totals
 - `version` and `validate` now use branded, color-aware headers and aligned fields; `validate` confirms shutdown and no longer duplicates the proxy's listening log

@@ -40,6 +40,7 @@ type turnMeta struct {
 	toolNames       []string
 	toolPaths       []string
 	errSigs         []string
+	errOcc          map[string]int
 	requestID       string
 	agentKey        string
 	agentWorkspace  string
@@ -53,7 +54,7 @@ func (m *turnMeta) addTool(name, path string) {
 		return
 	}
 	m.toolNames = append(m.toolNames, name)
-	m.toolPaths = append(m.toolPaths, path)
+	m.toolPaths = append(m.toolPaths, telemetry.HashToolPath(path))
 }
 
 // OnResponseHeaders records the upstream request ID when present.
@@ -108,37 +109,39 @@ func (m *turnMeta) addError(sig string) {
 	if sig == "" {
 		return
 	}
-	for _, s := range m.errSigs {
-		if s == sig {
-			return
-		}
+	if m.errOcc == nil {
+		m.errOcc = map[string]int{}
 	}
-	m.errSigs = append(m.errSigs, sig)
+	if _, exists := m.errOcc[sig]; !exists {
+		m.errSigs = append(m.errSigs, sig)
+	}
+	m.errOcc[sig]++
 }
 
 func (m *turnMeta) toRecord(u tokenUsage, statusCode int, dur time.Duration) telemetry.TurnRecord {
 	tr := telemetry.TurnRecord{
-		Timestamp:            time.Now().UTC(),
-		SessionID:            m.sessionID,
-		Provider:             m.provider,
-		Model:                m.model,
-		StatusCode:           statusCode,
-		Stream:               m.stream,
-		DurationMS:           dur.Milliseconds(),
-		InputTokens:          u.input,
-		CacheReadTokens:      u.cacheRead,
-		CacheWriteTokens:     u.cacheWrite,
-		OutputTokens:         u.output,
-		ToolNamesInvoked:     append([]string{}, m.toolNames...),
-		ToolTargetPaths:      append([]string{}, m.toolPaths...),
-		ErrorSignatures:      append([]string{}, m.errSigs...),
-		ErrorSignatureHashes: appendSignatureHashes(m.errSigs),
-		SecretPatternHits:    copyHits(m.secretHits),
-		IsReadOnly:           telemetry.IsReadOnlyTools(m.toolNames),
-		RawRequestID:         m.requestID,
-		AgentKey:             m.agentKey,
-		AgentWorkspace:       m.agentWorkspace,
-		AgentParent:          m.agentParent,
+		Timestamp:                 time.Now().UTC(),
+		SessionID:                 m.sessionID,
+		Provider:                  m.provider,
+		Model:                     m.model,
+		StatusCode:                statusCode,
+		Stream:                    m.stream,
+		DurationMS:                dur.Milliseconds(),
+		InputTokens:               u.input,
+		CacheReadTokens:           u.cacheRead,
+		CacheWriteTokens:          u.cacheWrite,
+		OutputTokens:              u.output,
+		ToolNamesInvoked:          append([]string{}, m.toolNames...),
+		ToolTargetPaths:           append([]string{}, m.toolPaths...),
+		ErrorSignatures:           append([]string{}, m.errSigs...),
+		ErrorSignatureHashes:      appendSignatureHashes(m.errSigs),
+		ErrorSignatureOccurrences: copyCounts(m.errOcc),
+		SecretPatternHits:         copyHits(m.secretHits),
+		IsReadOnly:                telemetry.IsReadOnlyTools(m.toolNames),
+		RawRequestID:              m.requestID,
+		AgentKey:                  m.agentKey,
+		AgentWorkspace:            m.agentWorkspace,
+		AgentParent:               m.agentParent,
 	}
 	tr.CostUSD = config.CostUSD(m.model, u.input, u.cacheRead, u.cacheWrite, u.output)
 	tr.CostSource = "fallback"
@@ -162,6 +165,22 @@ func copyHits(in map[string]int) map[string]int {
 	out := make(map[string]int, len(in))
 	for k, v := range in {
 		out[k] = v
+	}
+	return out
+}
+
+func copyCounts(in map[string]int) map[string]int {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(in))
+	for k, v := range in {
+		if v > 0 {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

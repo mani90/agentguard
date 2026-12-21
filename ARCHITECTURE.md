@@ -79,10 +79,10 @@ Phase 0: Idea Validation & Shadow Profiler (internal/validate/)
  * How It Works:
    * agentguard validate runs the bare HTTP/SSE proxy (internal/proxy/) and writes sanitized turn metadata to ~/.agentguard/validation.jsonl.
    * agentguard report runs analyzer.go over captured traces (or imported Claude Code/Codex logs) and outputs a Validation Scorecard:
-     * Loop Waste Detected: Turns where identical tool/error signatures repeated \ge 3\times ($X.XX wasted).
+     * Loop Waste Detected: Repeated-error signatures across 3 consecutive turns or any signal across 4 consecutive turns confirm a loop; 3-turn non-error signals remain possible-only. Confirmed repeats are charged once per turn.
      * Down-Routing Opportunity: Read-only grep/read/glob turns sent to Opus/Sonnet that could run on Haiku/local weights ($Y.YY saveable).
      * Security Exposure Events: Number of turns where .env, AWS_, GITHUB_TOKEN, or bearer keys entered context or outbound tool arguments.
-   * Go/No-Go Threshold: If real sessions show >20\% preventable spend or frequent loop spirals, proceed immediately to Phases 1–2.
+   * Go/No-Go Threshold: GO requires at least 50 turns across 3 nonblank sessions, at least $5 of preventable spend, and a preventable-spend percentage at or above the selected threshold (20% by default). Smaller samples report INSUFFICIENT DATA; frequent loop signals are reported separately and never force GO. Phase 2 remains gated on owner confirmation and the real-log scorecard gate.
 Phase 1: Live Terminal Monitor (internal/tree/ + internal/tui/)
  * Sub-Agent Correlator: Links spawned sub-agents (Task, Explore, security-audit) to their parent session via traceparent headers, metadata.user_id, or 750ms temporal fork matching.
  * Bubble Tea Dashboard: 100ms refresh displaying indented sub-agent trees, CTX% saturation gauges, live $/min burn rate, and [K] instant stream cancellation (context.CancelFunc).
@@ -130,7 +130,7 @@ Implement `internal/validate/analyzer.go` and wire `cmd/agentguard/main.go` with
      b. **Preventable Loop Waste:** Count of sequences where the same tool + target path or identical error signature repeated >= 3 times, and exact dollars spent inside those loops.
      c. **Smart Routing Savings:** Count of read-only turns (`Read`, `Grep`, `Glob`, `LS` only) executed on Opus/Sonnet/GPT-5 and exact dollars saved if routed to Haiku/mini.
      d. **Secret Exposure Audit:** Count of turns where credential patterns appeared in context/tool payloads.
-     e. **Automated Go/No-Go Verdict:** Prints whether the empirical data meets the >20% savings or high-risk threshold to justify building Phases 1–3.
+     e. **Automated Go/No-Go Verdict:** Reports INSUFFICIENT DATA below 50 turns or 3 nonblank sessions. GO requires at least $5 preventable spend and a percentage at/above the selected threshold (20% by default); loop/security findings alone do not force GO.
 
 ### Step 3: Verification
 1. Create realistic fixtures in `testdata/anthropic_stream.sse`, `testdata/openai_stream.sse`, and a sample `testdata/sample_validation.jsonl` containing a simulated 4-turn stuck compiler loop and 3 read-only grep turns.
