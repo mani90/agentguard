@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mani90/agentguard/internal/telemetry"
 )
 
 func fixture(t *testing.T, name string) []byte {
@@ -106,7 +108,7 @@ func TestAnthropicStreamingToolPath(t *testing.T) {
 	if len(rec.ToolNamesInvoked) != 1 || rec.ToolNamesInvoked[0] != "Bash" {
 		t.Fatalf("tools: %v", rec.ToolNamesInvoked)
 	}
-	if len(rec.ToolTargetPaths) != 1 || rec.ToolTargetPaths[0] != "pkg/main.go" {
+	if len(rec.ToolTargetPaths) != 1 || rec.ToolTargetPaths[0] != telemetry.HashToolPath("pkg/main.go") {
 		t.Fatalf("paths: %v", rec.ToolTargetPaths)
 	}
 }
@@ -132,8 +134,8 @@ func TestAnthropicSecretsAndErrors(t *testing.T) {
 	if rec.SecretPatternHits["anthropic_key"] != 1 {
 		t.Fatalf("anthropic key not counted: %v", rec.SecretPatternHits)
 	}
-	if _, ok := rec.SecretPatternHits["env_file"]; ok {
-		t.Fatalf("history was rescanned: %v", rec.SecretPatternHits)
+	if rec.SecretPatternHits["env_file"] != 1 {
+		t.Fatalf("history was not scanned for secrets: %v", rec.SecretPatternHits)
 	}
 	if len(rec.ErrorSignatures) != 1 || !strings.Contains(rec.ErrorSignatures[0], "undefined: foo") {
 		t.Fatalf("error signatures: %v", rec.ErrorSignatures)
@@ -157,7 +159,7 @@ func TestAnthropicJSONResponse(t *testing.T) {
 	if rec.InputTokens != 30 || rec.OutputTokens != 7 || rec.CacheReadTokens != 10 {
 		t.Fatalf("usage: %+v", rec)
 	}
-	if len(rec.ToolTargetPaths) != 1 || rec.ToolTargetPaths[0] != "main.go" {
+	if len(rec.ToolTargetPaths) != 1 || rec.ToolTargetPaths[0] != telemetry.HashToolPath("main.go") {
 		t.Fatalf("paths: %v", rec.ToolTargetPaths)
 	}
 }

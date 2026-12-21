@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/mani90/agentguard/internal/telemetry"
 )
 
 const openAIStreamBody = `{"model":"gpt-4o-mini","stream":true,"messages":[{"role":"user","content":"read main.go"}]}`
@@ -51,7 +53,7 @@ func TestOpenAIChatStreamFixture(t *testing.T) {
 	if len(rec.ToolNamesInvoked) != 1 || rec.ToolNamesInvoked[0] != "Read" {
 		t.Fatalf("tools: %v", rec.ToolNamesInvoked)
 	}
-	if len(rec.ToolTargetPaths) != 1 || rec.ToolTargetPaths[0] != "main.go" {
+	if len(rec.ToolTargetPaths) != 1 || rec.ToolTargetPaths[0] != telemetry.HashToolPath("main.go") {
 		t.Fatalf("paths: %v", rec.ToolTargetPaths)
 	}
 	if !rec.IsReadOnly {
@@ -72,7 +74,7 @@ func TestOpenAIResponsesStreamFixture(t *testing.T) {
 	if len(rec.ToolNamesInvoked) != 1 || rec.ToolNamesInvoked[0] != "Bash" {
 		t.Fatalf("dedupe failed: %v", rec.ToolNamesInvoked)
 	}
-	if len(rec.ToolTargetPaths) != 1 || rec.ToolTargetPaths[0] != "./cmd" {
+	if len(rec.ToolTargetPaths) != 1 || rec.ToolTargetPaths[0] != telemetry.HashToolPath("./cmd") {
 		t.Fatalf("paths: %v", rec.ToolTargetPaths)
 	}
 }
@@ -107,7 +109,7 @@ func TestOpenAIChatJSONAndError(t *testing.T) {
 	if rec.CostUSD < 0.00044 || rec.CostUSD > 0.00046 {
 		t.Fatalf("cost: %v", rec.CostUSD)
 	}
-	if len(rec.ToolTargetPaths) != 1 || rec.ToolTargetPaths[0] != "x.go" {
+	if len(rec.ToolTargetPaths) != 1 || rec.ToolTargetPaths[0] != telemetry.HashToolPath("x.go") {
 		t.Fatalf("paths: %v", rec.ToolTargetPaths)
 	}
 	if len(rec.ErrorSignatures) != 1 {

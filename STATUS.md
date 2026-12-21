@@ -18,7 +18,7 @@ Open performance note: the data plane adds ~107 µs at 1 KiB request bodies but 
 |-------|---------|--------|
 | Formatting | `gofmt -l ./cmd ./internal` | clean |
 | Vet | `CGO_ENABLED=0 go vet ./...` | clean |
-| Tests | `CGO_ENABLED=0 go test ./...` | 9/10 packages ok (1 has no test files) |
+| Tests | `CGO_ENABLED=0 go test ./...` | all tested packages pass (command package has no test files) |
 | Race | `CGO_ENABLED=1 go test -race ./...` | clean |
 | Build | `make build` | `bin/agentguard`, 11 MB |
 | Proxy smoke | `validate --addr 127.0.0.1:4101` | `/healthz` ok, `/v1/health` ok, unknown path 404, SIGTERM exit 0 |
@@ -31,7 +31,7 @@ Open performance note: the data plane adds ~107 µs at 1 KiB request bodies but 
 | Loop sub-scores | TUI inspector, `top` line inspector | `LOOP L n% cycle n% err n%` with the repeated signal named (`Read main.go ×3`); a two-turn repeat scores 50%, three or more 100% |
 | Findings navigation | TUI `⏎`/`Tab` then `j`/`k`, `Esc` | security/error events newest-first with timestamps; the focused row expands to a wrapped detail line; `Esc` returns `j`/`k` to the session list; a session without events refuses focus |
 
-## Sample scorecard (recorded)
+## Sample scorecard (current output; 8-turn sample is below the evidence floor)
 
 ```text
 Turns captured:          8
@@ -39,13 +39,13 @@ Total spend (est):       $0.9955
 Tokens:                  in=229200 cache_read=50000 cache_write=1300 out=4355
 
 Loop sequences (>=3):    2
-Loop waste (est):        $0.1512
+Loop waste (est):        $0.2995
 Read-only on frontier:   3
 Smart-routing save:      $0.2921
 Secret exposure turns:   1
 
-Preventable spend:       44.53% (threshold 20%)
-Verdict:                 GO
+Preventable spend:       59.43% (threshold 20%)
+Verdict:                 INSUFFICIENT DATA
 ```
 
 Reproduce: `make test && ./bin/agentguard report --file testdata/sample_validation.jsonl`

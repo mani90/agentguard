@@ -22,8 +22,16 @@ import (
 )
 
 // Scorecard is the offline Phase 0 validation output.
+//
+// Sample and verdict fields follow A7: GO requires the preventable share,
+// an absolute floor, and a sample floor; below the sample floor the verdict
+// is INSUFFICIENT DATA and loop sequences alone never force GO.
 type Scorecard struct {
+	SchemaVersion       int      `json:"schema_version"`
 	TotalTurns          int      `json:"total_turns"`
+	TotalSessions       int      `json:"total_sessions"`
+	FirstTurn           string   `json:"first_turn,omitempty"`
+	LastTurn            string   `json:"last_turn,omitempty"`
 	TotalSpendUSD       float64  `json:"total_spend_usd"`
 	InputTokens         int      `json:"input_tokens"`
 	CacheReadTokens     int      `json:"cache_read_tokens"`
@@ -35,11 +43,40 @@ type Scorecard struct {
 	SmartRoutingSaveUSD float64  `json:"smart_routing_save_usd"`
 	SecretExposureTurns int      `json:"secret_exposure_turns"`
 	PreventablePct      float64  `json:"preventable_pct"`
+	PreventableUSD      float64  `json:"preventable_usd"`
 	ThresholdPct        float64  `json:"threshold_pct"`
 	GoNoGo              string   `json:"go_no_go"`
 	SkippedLines        int      `json:"skipped_lines"`
 	UpstreamCostTurns   int      `json:"upstream_cost_turns"`
 	UnknownModels       []string `json:"unknown_models,omitempty"`
+}
+
+// SanitizeForShare returns a copy of the scorecard whose free-form strings are
+// scrubbed for credentials, paths, and identifiers. The scorecard schema is
+// aggregate-only, so no transcript text, project names, or session IDs enter
+// it in the first place.
+func SanitizeForShare(s *Scorecard) *Scorecard {
+	if s == nil {
+		return &Scorecard{SchemaVersion: 1, ThresholdPct: 20, GoNoGo: "INSUFFICIENT DATA"}
+	}
+	out := *s
+	out.FirstTurn = privacy.ScrubShareText(out.FirstTurn)
+	out.LastTurn = privacy.ScrubShareText(out.LastTurn)
+	out.GoNoGo = privacy.ScrubShareText(out.GoNoGo)
+	out.UnknownModels = nil
+	if len(s.UnknownModels) > 0 {
+		seen := map[string]bool{}
+		for _, model := range s.UnknownModels {
+			cleaned := strings.TrimSpace(privacy.ScrubShareText(model))
+			if cleaned == "" || seen[cleaned] {
+				continue
+			}
+			seen[cleaned] = true
+			out.UnknownModels = append(out.UnknownModels, cleaned)
+		}
+		sort.Strings(out.UnknownModels)
+	}
+	return &out
 }
 
 // AnalyzeFile reads a JSONL trace and produces a scorecard.
@@ -84,14 +121,19 @@ func AnalyzeFile(path string) (*Scorecard, error) {
 
 // AnalyzeTurns computes the scorecard from in-memory turn records.
 func AnalyzeTurns(turns []telemetry.TurnRecord) *Scorecard {
-	sc := &Scorecard{TotalTurns: len(turns), ThresholdPct: 20}
+	sc := &Scorecard{SchemaVersion: 1, ThresholdPct: 20, TotalTurns: len(turns)}
 	if len(turns) == 0 {
-		sc.GoNoGo = "HOLD (no data)"
+		sc.GoNoGo = "INSUFFICIENT DATA (no turns)"
 		return sc
 	}
 
+	sessions := map[string]bool{}
+	var first, last time.Time
 	unknown := map[string]bool{}
 	for _, t := range turns {
+		if sid := strings.TrimSpace(t.SessionID); sid != "" {
+			sessions[sid] = true
+		}
 		sc.TotalSpendUSD += t.CostUSD
 		sc.InputTokens += t.InputTokens
 		sc.CacheReadTokens += t.CacheReadTokens
@@ -110,6 +152,22 @@ func AnalyzeTurns(turns []telemetry.TurnRecord) *Scorecard {
 				unknown[t.Model] = true
 			}
 		}
+		if t.Timestamp.IsZero() {
+			continue
+		}
+		if first.IsZero() || t.Timestamp.Before(first) {
+			first = t.Timestamp
+		}
+		if last.IsZero() || t.Timestamp.After(last) {
+			last = t.Timestamp
+		}
+	}
+	sc.TotalSessions = len(sessions)
+	if !first.IsZero() {
+		sc.FirstTurn = first.UTC().Format(time.RFC3339)
+	}
+	if !last.IsZero() {
+		sc.LastTurn = last.UTC().Format(time.RFC3339)
 	}
 	for m := range unknown {
 		sc.UnknownModels = append(sc.UnknownModels, m)
@@ -121,7 +179,8 @@ func AnalyzeTurns(turns []telemetry.TurnRecord) *Scorecard {
 	sc.LoopSequences = sequences
 	sc.ReadOnlyOnFrontier, sc.SmartRoutingSaveUSD = analyzeRouting(turns, wasted)
 
-	preventable := sc.LoopWasteUSD + sc.SmartRoutingSaveUSD
+	sc.PreventableUSD = sc.LoopWasteUSD + sc.SmartRoutingSaveUSD
+	preventable := sc.PreventableUSD
 	if preventable > sc.TotalSpendUSD {
 		preventable = sc.TotalSpendUSD
 	}
@@ -144,9 +203,143 @@ func round2(v float64) float64 {
 	return math.Round(v*100) / 100
 }
 
-// analyzeLoops flags a turn when the same (tool,path) or error signature
-// occurs in three consecutive turns of the same session. Each wasted turn
-// is counted once, regardless of how many signals fire on it.
+const (
+	// loopPossibleThreshold is the consecutive turn count at which a signal
+	// becomes a "possible loop" (shown separately). (A9).
+	loopPossibleThreshold = 3
+	// loopConfirmedThreshold: four consecutive turns confirms a loop regardless
+	// of corroborating signals (A9).
+	loopConfirmedThreshold = 4
+)
+
+// isConfirmedLoop reports whether a signal key is a confirmed loop per A9:
+// four consecutive turns confirms regardless of corroboration; a repeated
+// error signature corroborates at three turns. Three turns of any other signal
+// is a "possible loop", shown separately but not charged as waste.
+func isConfirmedLoop(key string, runLength int) bool {
+	return runLength >= loopConfirmedThreshold ||
+		(strings.HasPrefix(key, "err:") && runLength >= loopPossibleThreshold)
+}
+
+type loopOccurrence struct {
+	turn     *loopTurnSummary
+	position int
+}
+
+type loopRunState struct {
+	length    int
+	confirmed bool
+	pending   []loopOccurrence
+}
+
+type loopTurnSummary struct {
+	index           int
+	costUSD         float64
+	pending         int
+	wasted          bool
+	finalized       bool
+	routingEligible bool
+	routingSaveUSD  float64
+}
+
+type loopSessionState struct {
+	runs map[string]*loopRunState
+}
+
+func newLoopSessionState() *loopSessionState {
+	return &loopSessionState{runs: make(map[string]*loopRunState)}
+}
+
+func appendFinalized(finalized *[]*loopTurnSummary, turn *loopTurnSummary) {
+	turn.pending--
+	if turn.pending == 0 && !turn.finalized {
+		turn.finalized = true
+		*finalized = append(*finalized, turn)
+	}
+}
+
+// add delays each turn only while an unconfirmed signal could still make it
+// wasted. Confirmation retroactively settles the bounded pending run.
+func (s *loopSessionState) add(index int, t telemetry.TurnRecord, routeEligible bool, routeSaveUSD float64) (*loopTurnSummary, []*loopTurnSummary, []string) {
+	current := signalKeys(t)
+	turn := &loopTurnSummary{index: index, costUSD: t.CostUSD, routingEligible: routeEligible, routingSaveUSD: routeSaveUSD}
+	finalized := make([]*loopTurnSummary, 0, len(current)+1)
+	sequences := make([]string, 0)
+
+	for key, run := range s.runs {
+		if !current[key] {
+			delete(s.runs, key)
+			for _, occurrence := range run.pending {
+				appendFinalized(&finalized, occurrence.turn)
+			}
+		}
+	}
+
+	activeUnconfirmed := make([]string, 0, len(current))
+	for key := range current {
+		run := s.runs[key]
+		if run == nil {
+			run = &loopRunState{}
+			s.runs[key] = run
+		}
+		run.length++
+		if run.length == loopPossibleThreshold {
+			sequences = append(sequences, key)
+		}
+		if run.confirmed {
+			if run.length > 1 {
+				turn.wasted = true
+			}
+			continue
+		}
+		turn.pending++
+		run.pending = append(run.pending, loopOccurrence{turn: turn, position: run.length})
+		activeUnconfirmed = append(activeUnconfirmed, key)
+	}
+
+	// First attach the turn to every active signal, then resolve confirmations;
+	// otherwise a signal iterated first could finalize a turn before another
+	// pending signal on that same turn has been registered.
+	for _, key := range activeUnconfirmed {
+		run := s.runs[key]
+		if !isConfirmedLoop(key, run.length) {
+			continue
+		}
+		run.confirmed = true
+		for _, occurrence := range run.pending {
+			if occurrence.position > 1 {
+				occurrence.turn.wasted = true
+			}
+			appendFinalized(&finalized, occurrence.turn)
+		}
+		run.pending = nil
+	}
+
+	if turn.pending == 0 && !turn.finalized {
+		turn.finalized = true
+		finalized = append(finalized, turn)
+	}
+	return turn, finalized, sequences
+}
+
+func (s *loopSessionState) flush() []*loopTurnSummary {
+	var finalized []*loopTurnSummary
+	for _, run := range s.runs {
+		for _, occurrence := range run.pending {
+			appendFinalized(&finalized, occurrence.turn)
+		}
+		run.pending = nil
+	}
+	s.runs = make(map[string]*loopRunState)
+	return finalized
+}
+
+// analyzeLoops flags repeated turns per nonblank session. LoopSequences counts
+// unique signal keys that form a run of at least three turns. A turn is wasted
+// when it is a repeat occurrence (after the first) of a confirmed run;
+// overlapping signals charge a turn only once. Possible tool runs are charged
+// retroactively if they reach four turns, and repeated-error runs at three
+// turns (A9).
 func analyzeLoops(turns []telemetry.TurnRecord) (wasted []bool, wasteUSD float64, sequences int) {
 	wasted = make([]bool, len(turns))
 	groups := map[string][]int{}
@@ -157,34 +350,34 @@ func analyzeLoops(turns []telemetry.TurnRecord) (wasted []bool, wasteUSD float64
 		}
 		groups[sid] = append(groups[sid], i)
 	}
-	seqKeys := map[string]bool{}
+
+	sequenceKeys := map[string]bool{}
 	for _, idxs := range groups {
 		sort.SliceStable(idxs, func(a, b int) bool {
 			return turns[idxs[a]].Timestamp.Before(turns[idxs[b]].Timestamp)
 		})
-		run := map[string]int{}
+		state := newLoopSessionState()
 		for _, i := range idxs {
-			cur := signalKeys(turns[i])
-			for k := range run {
-				if !cur[k] {
-					delete(run, k)
-				}
+			_, finalized, newSequences := state.add(i, turns[i], false, 0)
+			for _, key := range newSequences {
+				sequenceKeys[key] = true
 			}
-			for k := range cur {
-				run[k]++
-				if run[k] >= 3 {
-					wasted[i] = true
-					seqKeys[k] = true
-				}
+			for _, turn := range finalized {
+				wasted[turn.index] = turn.wasted
 			}
 		}
+		for _, turn := range state.flush() {
+			wasted[turn.index] = turn.wasted
+		}
 	}
+	sequences = len(sequenceKeys)
+
 	for i, t := range turns {
 		if wasted[i] {
 			wasteUSD += t.CostUSD
 		}
 	}
-	return wasted, wasteUSD, len(seqKeys)
+	return wasted, wasteUSD, sequences
 }
 
 func signalKeys(t telemetry.TurnRecord) map[string]bool {
@@ -209,8 +402,10 @@ func signalKeys(t telemetry.TurnRecord) map[string]bool {
 }
 
 // analyzeRouting counts read-only frontier turns and the savings from
-// routing them to the cheap tier. Wasted turns are excluded so the two
-// components never overlap.
+// routing them to the cheaper tier. The counterfactual is provider-matched
+// (Anthropic -> haiku class, OpenAI -> mini class) and labelled an upper
+// bound because cache and quality differences are ignored (A8). Wasted
+// turns are excluded so the two components never overlap.
 func analyzeRouting(turns []telemetry.TurnRecord, wasted []bool) (int, float64) {
 	count := 0
 	var save float64
@@ -219,7 +414,14 @@ func analyzeRouting(turns []telemetry.TurnRecord, wasted []bool) (int, float64) 
 			continue
 		}
 		count++
-		haiku := config.CostUSD("claude-haiku-4", t.InputTokens, t.CacheReadTokens, t.CacheWriteTokens, t.OutputTokens)
+		var cheap string
+		switch {
+		case strings.HasPrefix(strings.ToLower(t.Model), "gpt-"), strings.HasPrefix(strings.ToLower(t.Model), "o"):
+			cheap = "gpt-4o-mini"
+		default:
+			cheap = "claude-haiku-4"
+		}
+		haiku := config.CostUSD(cheap, t.InputTokens, t.CacheReadTokens, t.CacheWriteTokens, t.OutputTokens)
 		if d := t.CostUSD - haiku; d > 0 {
 			save += d
 		}
@@ -227,16 +429,37 @@ func analyzeRouting(turns []telemetry.TurnRecord, wasted []bool) (int, float64) 
 	return count, save
 }
 
-// ApplyThreshold recomputes the GO/HOLD verdict for a given threshold.
-// Secret exposure is reported as risk, never used to force a GO.
+const (
+	// goPreventableFloorUSD is the absolute preventable-dollar floor required
+	// for GO (A7). One turn must not trip GO on a percentage alone.
+	goPreventableFloorUSD = 5.00
+	// goSampleFloorTurns is the minimum number of turns for a verdict.
+	goSampleFloorTurns = 50
+	// goSampleFloorSessions is the minimum number of sessions for a verdict.
+	goSampleFloorSessions = 3
+)
+
+// ApplyThreshold recomputes the GO/HOLD verdict per A7. GO requires all of:
+// preventable % >= threshold, absolute preventable amount >= $5, and sample
+// size >= 50 turns / 3 sessions. Below the sample floor the verdict is
+// INSUFFICIENT DATA, numbers still shown. Loop sequences alone never force
+// GO; they contribute dollars only.
 func (s *Scorecard) ApplyThreshold(pct float64) {
 	if pct <= 0 {
 		pct = 20
 	}
 	s.ThresholdPct = pct
-	s.GoNoGo = "HOLD"
-	if s.PreventablePct >= pct || s.LoopSequences >= 3 {
+	sample := s.TotalTurns >= goSampleFloorTurns && s.TotalSessions >= goSampleFloorSessions
+	bigEnough := s.PreventableUSD >= goPreventableFloorUSD
+	overThreshold := s.PreventablePct >= pct
+	s.GoNoGo = "INSUFFICIENT DATA"
+	if !sample {
+		return
+	}
+	if overThreshold && bigEnough {
 		s.GoNoGo = "GO"
+	} else {
+		s.GoNoGo = "NO-GO"
 	}
 }
 
@@ -271,6 +494,16 @@ func PrintScorecard(w io.Writer, s *Scorecard) {
 		scorecardPaint(formatCount(s.CacheReadTokens), "36", color),
 		scorecardPaint(formatCount(s.CacheWriteTokens), "35", color),
 		scorecardPaint(formatCount(s.OutputTokens), "37", color))
+	if s.TotalSessions > 0 {
+		dateRange := ""
+		if s.FirstTurn != "" && s.LastTurn != "" {
+			dateRange = fmt.Sprintf("  %s → %s", s.FirstTurn, s.LastTurn)
+		}
+		fmt.Fprintf(w, "  %s %s session(s)%s\n",
+			cell("SESSIONS", 18, "2"),
+			scorecardPaint(formatCount(s.TotalSessions), "37", color),
+			scorecardPaint(dateRange, "2", color))
+	}
 	rule()
 
 	section("FINDINGS")
@@ -322,7 +555,7 @@ func PrintScorecard(w io.Writer, s *Scorecard) {
 		if len(s.UnknownModels) > 0 {
 			fmt.Fprintf(w, "  %s %s\n", cell("UNPRICED MODELS", 18, "2"),
 				scorecardPaint(strings.Join(s.UnknownModels, ", "), "33;1", color))
-			fmt.Fprintf(w, "  %s\n", label("Unknown costs use fallback rates; a zero OmniRoute cost can mean free or unpriced."))
+			fmt.Fprintf(w, "  %s\n", label("Unknown models remain unpriced; a zero OmniRoute cost can mean free or unpriced."))
 		}
 		if s.SkippedLines > 0 {
 			fmt.Fprintf(w, "  %s %s\n", cell("SKIPPED LINES", 18, "2"),
@@ -388,6 +621,7 @@ type claudeLine struct {
 	Type      string          `json:"type"`
 	Timestamp time.Time       `json:"timestamp"`
 	SessionID string          `json:"sessionId"`
+	AgentID   string          `json:"agentId"`
 	UUID      string          `json:"uuid"`
 	Content   json.RawMessage `json:"content"`
 	System    json.RawMessage `json:"system"`
@@ -403,6 +637,46 @@ const (
 	maxClaudeLineBytes = 8 << 20
 	maxClaudeTextBytes = 2 << 20
 )
+
+// bufferedClaudeTurn holds one assistant message while its streamed content
+// blocks (thinking, text, tool_use) arrive on separate JSONL lines that share
+// the same message identifier.
+type bufferedClaudeTurn struct {
+	sid        string
+	key        string
+	model      string
+	ts         time.Time
+	usage      claudeUsage
+	blockCount int
+	names      []string
+	paths      []string
+	hits       map[string]int
+	errs       []string
+	errOcc     map[string]int
+}
+
+func (b *bufferedClaudeTurn) addBlocks(raw json.RawMessage) error {
+	var blocks []claudeBlock
+	_ = json.Unmarshal(raw, &blocks)
+	if b.blockCount+len(blocks) > maxImportToolsPerTurn {
+		return fmt.Errorf("turn exceeds the bounded limit of %d content blocks; narrow or sanitize the transcript", maxImportToolsPerTurn)
+	}
+	b.blockCount += len(blocks)
+	for _, block := range blocks {
+		if block.Type != "tool_use" || block.Name == "" {
+			continue
+		}
+		if len(block.Name) > maxImportToolNameBytes {
+			return fmt.Errorf("tool name exceeds the bounded limit of %d bytes; narrow or sanitize the transcript", maxImportToolNameBytes)
+		}
+		if len(block.Input) > maxImportToolInputBytes {
+			return fmt.Errorf("tool input exceeds the bounded limit of %d bytes; narrow or sanitize the transcript", maxImportToolInputBytes)
+		}
+		b.names = append(b.names, block.Name)
+		b.paths = append(b.paths, hashToolPath(telemetry.ToolPathFromJSON(block.Input)))
+	}
+	return nil
+}
 
 // DiscoverClaudeLogs finds local Claude Code JSONL transcripts without
 // following symlinks. Paths are sorted for deterministic imports.
@@ -464,8 +738,47 @@ func importClaudeLogsTo(paths []string, since, until time.Time, project string, 
 	seenSecretCount := 0
 	pendingHits := map[string]map[string]int{}
 	pendingErrors := map[string][]string{}
+	pendingErrorOccurrences := map[string]map[string]int{}
 	pendingErrorCount := 0
 	secretFingerprintsBySession := map[string]map[string]bool{}
+	var buffered *bufferedClaudeTurn
+	flush := func() error {
+		if buffered == nil {
+			return nil
+		}
+		b := buffered
+		buffered = nil
+		tr := telemetry.TurnRecord{
+			Timestamp:                 b.ts,
+			SessionID:                 b.sid,
+			Provider:                  "anthropic",
+			Model:                     b.model,
+			InputTokens:               b.usage.InputTokens,
+			CacheReadTokens:           b.usage.CacheReadInputTokens,
+			CacheWriteTokens:          b.usage.CacheCreationInputTokens,
+			OutputTokens:              b.usage.OutputTokens,
+			ToolNamesInvoked:          b.names,
+			ToolTargetPaths:           b.paths,
+			IsReadOnly:                telemetry.IsReadOnlyTools(b.names),
+			SecretPatternHits:         b.hits,
+			ErrorSignatures:           b.errs,
+			ErrorSignatureOccurrences: b.errOcc,
+		}
+		for _, sig := range tr.ErrorSignatures {
+			if h := privacy.SignatureHash(sig); h != "" {
+				tr.ErrorSignatureHashes = appendUniqueString(tr.ErrorSignatureHashes, h)
+			}
+		}
+		tr.CostUSD = config.CostUSD(tr.Model, tr.InputTokens, tr.CacheReadTokens, tr.CacheWriteTokens, tr.OutputTokens)
+		tr.CostSource = "fallback"
+		if _, ok := config.LookupPricing(tr.Model); ok {
+			tr.CostSource = "pricing_table"
+		}
+		if emit != nil {
+			return emit(tr)
+		}
+		return nil
+	}
 	fileCount := 0
 	lineCount := 0
 	var totalBytes int64
@@ -534,6 +847,13 @@ func importClaudeLogsTo(paths []string, since, until time.Time, project string, 
 						if sid == "" {
 							sid = base
 						}
+						// Claude Code subagent transcripts repeat the parent
+						// sessionId but carry an agentId. Keep each subagent as
+						// its own chronological session so directory imports do
+						// not interleave parent and child timestamps.
+						if agentID := strings.TrimSpace(raw.AgentID); agentID != "" {
+							sid = sid + ":agent:" + agentID
+						}
 						if len(sid) > maxImportSessionIDBytes {
 							_ = f.Close()
 							return skipped, fmt.Errorf("session identifier exceeds the bounded limit of %d bytes; narrow or sanitize the transcript", maxImportSessionIDBytes)
@@ -567,21 +887,28 @@ func importClaudeLogsTo(paths []string, since, until time.Time, project string, 
 						}
 						content += systemText
 						if raw.Type != "assistant" {
+							if err := flush(); err != nil {
+								_ = f.Close()
+								return skipped, err
+							}
 							if err := addImportSecretFingerprints(content, sid, secretFingerprintsBySession[sid], pendingHits, &seenSecretCount); err != nil {
 								_ = f.Close()
 								return skipped, err
 							}
 							var errorLimitHit bool
 							errorScanComplete := claudeImportErrorsEach(contentRaw, func(sig string) bool {
-								if hasString(pendingErrors[sid], sig) {
-									return true
+								if pendingErrorOccurrences[sid] == nil {
+									pendingErrorOccurrences[sid] = map[string]int{}
 								}
-								if pendingErrorCount >= maxPendingErrorSignatures {
-									errorLimitHit = true
-									return false
+								if !hasString(pendingErrors[sid], sig) {
+									if pendingErrorCount >= maxPendingErrorSignatures {
+										errorLimitHit = true
+										return false
+									}
+									pendingErrors[sid] = append(pendingErrors[sid], sig)
+									pendingErrorCount++
 								}
-								pendingErrors[sid] = append(pendingErrors[sid], sig)
-								pendingErrorCount++
+								pendingErrorOccurrences[sid][sig]++
 								return true
 							})
 							if errorLimitHit {
@@ -592,12 +919,11 @@ func importClaudeLogsTo(paths []string, since, until time.Time, project string, 
 								_ = f.Close()
 								return skipped, fmt.Errorf("tool error content exceeds the bounded limit of %d bytes; narrow or sanitize the transcript", maxClaudeTextBytes)
 							}
-						}
-						if err := addImportSecretFingerprints(systemText, sid, secretFingerprintsBySession[sid], pendingHits, &seenSecretCount); err != nil {
-							_ = f.Close()
-							return skipped, err
-						}
-						if raw.Type == "assistant" && raw.Message != nil && raw.Message.Model != "" {
+							if err := addImportSecretFingerprints(systemText, sid, secretFingerprintsBySession[sid], pendingHits, &seenSecretCount); err != nil {
+								_ = f.Close()
+								return skipped, err
+							}
+						} else if raw.Message != nil && raw.Message.Model != "" {
 							if len(raw.Message.Model) > maxImportModelBytes {
 								_ = f.Close()
 								return skipped, fmt.Errorf("model name exceeds the bounded limit of %d bytes; narrow or sanitize the transcript", maxImportModelBytes)
@@ -617,57 +943,72 @@ func importClaudeLogsTo(paths []string, since, until time.Time, project string, 
 									return skipped, fmt.Errorf("message identifier exceeds the bounded limit of %d bytes; narrow or sanitize the transcript", maxImportMessageIDBytes)
 								}
 								key := claudeTurnKey(sid, id, ts, u)
-								if !seenMessages[key] {
+								if buffered != nil && buffered.sid == sid && buffered.key == key {
+									if err := buffered.addBlocks(raw.Message.Content); err != nil {
+										_ = f.Close()
+										return skipped, err
+									}
+								} else if !seenMessages[key] {
+									if err := flush(); err != nil {
+										_ = f.Close()
+										return skipped, err
+									}
 									if seenMessageCount >= maxImportMessageKeys {
 										_ = f.Close()
 										return skipped, fmt.Errorf("import exceeds the bounded limit of %d message dedupe keys; narrow the import with --path, --since, or --project", maxImportMessageKeys)
 									}
 									seenMessageCount++
 									seenMessages[key] = true
-									var blocks []claudeBlock
-									_ = json.Unmarshal(raw.Message.Content, &blocks)
-									if len(blocks) > maxImportToolsPerTurn {
+									if err := addImportSecretFingerprints(systemText, sid, secretFingerprintsBySession[sid], pendingHits, &seenSecretCount); err != nil {
 										_ = f.Close()
-										return skipped, fmt.Errorf("turn exceeds the bounded limit of %d content blocks; narrow or sanitize the transcript", maxImportToolsPerTurn)
+										return skipped, err
 									}
-									names := make([]string, 0, len(blocks))
-									paths := make([]string, 0, len(blocks))
-									for _, b := range blocks {
-										if b.Type != "tool_use" || b.Name == "" {
-											continue
-										}
-										if len(b.Name) > maxImportToolNameBytes {
-											_ = f.Close()
-											return skipped, fmt.Errorf("tool name exceeds the bounded limit of %d bytes; narrow or sanitize the transcript", maxImportToolNameBytes)
-										}
-										if len(b.Input) > maxImportToolInputBytes {
-											_ = f.Close()
-											return skipped, fmt.Errorf("tool input exceeds the bounded limit of %d bytes; narrow or sanitize the transcript", maxImportToolInputBytes)
-										}
-										names = append(names, b.Name)
-										paths = append(paths, hashToolPath(telemetry.ToolPathFromJSON(b.Input)))
-									}
-									tr := telemetry.TurnRecord{Timestamp: ts, SessionID: sid, Provider: "anthropic", Model: raw.Message.Model, InputTokens: u.InputTokens, CacheReadTokens: u.CacheReadInputTokens, CacheWriteTokens: u.CacheCreationInputTokens, OutputTokens: u.OutputTokens, ToolNamesInvoked: names, ToolTargetPaths: paths, IsReadOnly: telemetry.IsReadOnlyTools(names), SecretPatternHits: cloneHits(pendingHits[sid]), ErrorSignatures: append([]string(nil), pendingErrors[sid]...)}
-									for _, sig := range tr.ErrorSignatures {
-										if h := privacy.SignatureHash(sig); h != "" {
-											tr.ErrorSignatureHashes = appendUniqueString(tr.ErrorSignatureHashes, h)
+									var errorOccurrences map[string]int
+									if len(pendingErrors[sid]) > 0 {
+										errorOccurrences = make(map[string]int, len(pendingErrors[sid]))
+										for _, sig := range pendingErrors[sid] {
+											n := pendingErrorOccurrences[sid][sig]
+											if n < 1 {
+												n = 1
+											}
+											errorOccurrences[sig] = n
 										}
 									}
-									tr.CostUSD = config.CostUSD(tr.Model, tr.InputTokens, tr.CacheReadTokens, tr.CacheWriteTokens, tr.OutputTokens)
-									tr.CostSource = "fallback"
-									if _, ok := config.LookupPricing(tr.Model); ok {
-										tr.CostSource = "pricing_table"
-									}
-									if emit != nil {
-										if err := emit(tr); err != nil {
-											_ = f.Close()
-											return skipped, err
-										}
+									bt := &bufferedClaudeTurn{
+										sid:    sid,
+										key:    key,
+										model:  raw.Message.Model,
+										ts:     ts,
+										usage:  u,
+										hits:   cloneHits(pendingHits[sid]),
+										errs:   append([]string(nil), pendingErrors[sid]...),
+										errOcc: errorOccurrences,
 									}
 									pendingHits[sid] = map[string]int{}
 									pendingErrorCount -= len(pendingErrors[sid])
 									pendingErrors[sid] = nil
+									pendingErrorOccurrences[sid] = nil
+									if err := bt.addBlocks(raw.Message.Content); err != nil {
+										_ = f.Close()
+										return skipped, err
+									}
+									buffered = bt
+								} else {
+									if err := addImportSecretFingerprints(systemText, sid, secretFingerprintsBySession[sid], pendingHits, &seenSecretCount); err != nil {
+										_ = f.Close()
+										return skipped, err
+									}
 								}
+							} else {
+								if err := addImportSecretFingerprints(systemText, sid, secretFingerprintsBySession[sid], pendingHits, &seenSecretCount); err != nil {
+									_ = f.Close()
+									return skipped, err
+								}
+							}
+						} else {
+							if err := addImportSecretFingerprints(systemText, sid, secretFingerprintsBySession[sid], pendingHits, &seenSecretCount); err != nil {
+								_ = f.Close()
+								return skipped, err
 							}
 						}
 					}
@@ -680,6 +1021,10 @@ func importClaudeLogsTo(paths []string, since, until time.Time, project string, 
 					}
 					break
 				}
+			}
+			if err := flush(); err != nil {
+				_ = f.Close()
+				return skipped, err
 			}
 			if err := f.Close(); err != nil {
 				return skipped, fmt.Errorf("close %s: %w", file, err)
@@ -924,11 +1269,7 @@ func cloneHits(hits map[string]int) map[string]int {
 }
 
 func hashToolPath(path string) string {
-	if path == "" {
-		return ""
-	}
-	h := sha256.Sum256([]byte(filepath.Clean(path)))
-	return "sha256:" + hex.EncodeToString(h[:])
+	return telemetry.HashToolPath(path)
 }
 
 func claudeTurnKey(session, id string, ts time.Time, usage claudeUsage) string {

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -78,5 +79,20 @@ func TestErrorSignatureHashIsStableAfterRedaction(t *testing.T) {
 	}
 	if got := hashErrorSignature("a different failure"); got == first {
 		t.Fatal("different signatures unexpectedly have the same hash")
+	}
+}
+
+func TestToolTargetPathsAreHashedNotRaw(t *testing.T) {
+	body := []byte(`{"model":"claude-sonnet-4","messages":[{"role":"user","content":"hi"}]}`)
+	acc := newAnthropicAccumulator(body)
+	resp := []byte(`{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":2},"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/Users/alice/private/secret.txt"}}]}`)
+	acc.OnJSON(resp)
+	rec := acc.Finish(200, 0)
+	if len(rec.ToolTargetPaths) != 1 || !strings.HasPrefix(rec.ToolTargetPaths[0], "sha256:") {
+		t.Fatalf("tool path not hashed: %v", rec.ToolTargetPaths)
+	}
+	encoded, _ := json.Marshal(rec)
+	if strings.Contains(string(encoded), "/Users/alice") || strings.Contains(string(encoded), "secret.txt") {
+		t.Fatalf("raw tool path retained: %s", encoded)
 	}
 }

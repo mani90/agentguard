@@ -88,25 +88,30 @@ type openaiAccumulator struct {
 }
 
 func newOpenAIAccumulator(body []byte, responses bool) *openaiAccumulator {
+	return newOpenAIAccumulatorWithTracker(body, responses, nil)
+}
+
+func newOpenAIAccumulatorWithTracker(body []byte, responses bool, tracker *sessionTracker) *openaiAccumulator {
 	// The request body is large. Chat requests were decoded by
-	// EnsureStreamOptions, so their identifying fields and newest turn come
+	// EnsureStreamOptions, so their identifying fields and full A5 scan come
 	// from that pass; everything else takes one header scan.
 	if core, ok := takeDecodedRequest(body); ok {
-		return newOpenAIAccumulatorFromCore(core, responses)
+		return newOpenAIAccumulatorFromCore(core, responses, tracker)
 	}
 	h := readRequestHeaders(body, true)
 	meta := telemetry.ParseSessionMeta(h.Metadata)
+	scan := openAIRequestScan(body, responses)
+	m := turnMeta{
+		provider:       "openai",
+		model:          h.Model,
+		sessionID:      sessionHint(h.Metadata),
+		agentWorkspace: meta.Workspace,
+		agentParent:    meta.Parent,
+		stream:         h.Stream,
+	}
+	applyRequestScan(&m, &scan, tracker)
 	return &openaiAccumulator{
-		meta: turnMeta{
-			provider:       "openai",
-			model:          h.Model,
-			sessionID:      sessionHint(h.Metadata),
-			agentWorkspace: meta.Workspace,
-			agentParent:    meta.Parent,
-			stream:         h.Stream,
-			secretHits:     ScanSecrets(userContent(body)),
-			errSigs:        openAIErrorSignatures(body),
-		},
+		meta:      m,
 		responses: responses,
 		calls:     map[int]*openAIToolCall{},
 		seenItems: map[string]bool{},
@@ -122,21 +127,22 @@ type openAIRequestCore struct {
 	Metadata string
 	LastUser string
 	Result   string
+	Scan     requestScan
 }
 
-func newOpenAIAccumulatorFromCore(core openAIRequestCore, responses bool) *openaiAccumulator {
+func newOpenAIAccumulatorFromCore(core openAIRequestCore, responses bool, tracker *sessionTracker) *openaiAccumulator {
 	meta := telemetry.ParseSessionMeta(core.Metadata)
+	m := turnMeta{
+		provider:       "openai",
+		model:          core.Model,
+		sessionID:      sessionHint(core.Metadata),
+		agentWorkspace: meta.Workspace,
+		agentParent:    meta.Parent,
+		stream:         core.Stream,
+	}
+	applyRequestScan(&m, &core.Scan, tracker)
 	return &openaiAccumulator{
-		meta: turnMeta{
-			provider:       "openai",
-			model:          core.Model,
-			sessionID:      sessionHint(core.Metadata),
-			agentWorkspace: meta.Workspace,
-			agentParent:    meta.Parent,
-			stream:         core.Stream,
-			secretHits:     ScanSecrets(core.LastUser),
-			errSigs:        matchErrorSignature(core.Result),
-		},
+		meta:      m,
 		responses: responses,
 		calls:     map[int]*openAIToolCall{},
 		seenItems: map[string]bool{},
@@ -337,7 +343,7 @@ func streamOptionsPresent(body []byte, req conversation) bool {
 
 // rememberRequest records a decoded chat request for its accumulator.
 func rememberRequest(body []byte, h requestHeaders, req conversation) {
-	core := openAIRequestCore{Model: h.Model, Stream: h.Stream, Metadata: h.Metadata}
+	core := openAIRequestCore{Model: h.Model, Stream: h.Stream, Metadata: h.Metadata, Scan: req.Messages.m.scan}
 	if n := len(req.Messages.m.user); n > 0 {
 		core.LastUser = string(req.Messages.m.user[n-1])
 	}
@@ -367,6 +373,61 @@ func takeDecodedRequest(body []byte) (openAIRequestCore, bool) {
 	return core, ok
 }
 
+// openAIRequestScan scans every user/tool message in a chat or Responses API
+// request body. Secrets become fingerprints; repeated identical errors are
+// counted per signature.
+func openAIRequestScan(body []byte, responses bool) requestScan {
+	if responses {
+		return openAIResponsesScan(body)
+	}
+	var req conversation
+	if json.Unmarshal(body, &req) != nil {
+		return requestScan{}
+	}
+	return req.Messages.m.scan
+}
+
+func openAIResponsesScan(body []byte) requestScan {
+	var scan requestScan
+	var req struct {
+		Input json.RawMessage `json:"input"`
+	}
+	if json.Unmarshal(body, &req) != nil || len(req.Input) == 0 {
+		return scan
+	}
+	var s string
+	if json.Unmarshal(req.Input, &s) == nil {
+		scan.addSecrets(s)
+		return scan
+	}
+	var items []struct {
+		Type    string          `json:"type"`
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+		Output  json.RawMessage `json:"output"`
+	}
+	if json.Unmarshal(req.Input, &items) != nil {
+		return scan
+	}
+	for _, item := range items {
+		kind := strings.ToLower(strings.TrimSpace(item.Type))
+		role := strings.ToLower(strings.TrimSpace(item.Role))
+		isToolOutput := strings.HasSuffix(kind, "_call_output") || kind == "function_call_output"
+		if role != "user" && role != "tool" && role != "function" && !isToolOutput {
+			continue
+		}
+		text := contentText(item.Content)
+		if text == "" {
+			text = contentText(item.Output)
+		}
+		scan.addSecrets(text)
+		if (role == "tool" || role == "function" || isToolOutput) && len(matchErrorSignature(text)) > 0 {
+			scan.addErrorText(text)
+		}
+	}
+	return scan
+}
+
 // ParseOpenAIRequestModel extracts the requested model from a request body.
 func ParseOpenAIRequestModel(body []byte) string {
 	return readRequestHeaders(body, false).Model
@@ -383,6 +444,9 @@ type openAIMessages struct {
 	// tool holds the most recent tool message, the newest result.
 	tool     json.RawMessage
 	haveTool bool
+	// scan accumulates secrets and repeated error signatures from every
+	// user/tool message in the request history.
+	scan requestScan
 }
 
 // unmarshalMessages decodes one message per element, which is the only decode
@@ -394,12 +458,19 @@ func decodeMessages(data []byte) (openAIMessages, error) {
 		return out, err
 	}
 	for _, msg := range list {
-		switch msg.Role {
+		role := strings.ToLower(strings.TrimSpace(msg.Role))
+		switch role {
 		case "user":
 			out.user = append(out.user, msg.Content)
-		case "tool":
+			out.scan.addSecrets(contentText(msg.Content))
+		case "tool", "function":
 			out.tool = msg.Content
 			out.haveTool = true
+			text := contentText(msg.Content)
+			out.scan.addSecrets(text)
+			if len(matchErrorSignature(text)) > 0 {
+				out.scan.addErrorText(text)
+			}
 		}
 	}
 	return out, nil

@@ -69,3 +69,23 @@ func TestNormalizeErrorSignatureRedactsPrivateContent(t *testing.T) {
 		t.Fatal("redacted signature hash changed when only the credential changed")
 	}
 }
+
+func TestScrubShareTextRedactsIdentifiersAndPaths(t *testing.T) {
+	input := "key sk-ant-abcdefghijklmnopqrstuvwxyz123456 token ghp_abcdefghijklmnopqrstuvwxyz123456 " +
+		"home /Users/alice/private/config.go tmp /tmp/fake-project/secret.txt " +
+		"id aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee session session_private_abc123"
+	got := ScrubShareText(input)
+	for _, bad := range []string{
+		"sk-ant-abcdefghijklmnopqrstuvwxyz123456",
+		"ghp_abcdefghijklmnopqrstuvwxyz123456",
+		"/Users/alice/private/config.go",
+		"/tmp/fake-project/secret.txt",
+		"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+		"session_private_abc123",
+		"alice",
+	} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("share text retained %q: %s", bad, got)
+		}
+	}
+}
