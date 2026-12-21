@@ -111,6 +111,30 @@ func RedactSignature(s string) string {
 	return s
 }
 
+var (
+	shareUUID       = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	shareSessionID  = regexp.MustCompile(`(?i)\bsession_[a-z0-9._-]{3,}`)
+	shareUnixPath   = regexp.MustCompile(`(?:^|[\s"'\[(=])/[^\s"'<>]+`)
+	shareWindowsDir = regexp.MustCompile(`(?i)\b[a-z]:\\[^\s"'<>]+`)
+)
+
+// ScrubShareText removes credentials and private identifiers from text that
+// will be included in a shared scorecard. It is defense in depth: share output
+// is built from aggregate fields, never transcript contents or paths.
+func ScrubShareText(s string) string {
+	s = RedactSignature(s)
+	s = shareUUID.ReplaceAllString(s, "<redacted:id>")
+	s = shareSessionID.ReplaceAllString(s, "<redacted:id>")
+	s = shareWindowsDir.ReplaceAllString(s, "<redacted:path>")
+	s = shareUnixPath.ReplaceAllStringFunc(s, func(match string) string {
+		if strings.HasPrefix(match, "/") {
+			return "<redacted:path>"
+		}
+		return match[:1] + "<redacted:path>"
+	})
+	return s
+}
+
 // NormalizeErrorSignature redacts, lowercases, collapses whitespace, and
 // bounds an error signature for safe storage.
 func NormalizeErrorSignature(s string) string {

@@ -13,6 +13,11 @@ import (
 // ModelPricing holds per-1M token prices in USD and the model's context
 // window. Context is optional in a custom pricing file; a zero value means
 // the window is unknown and context pressure is reported as unavailable.
+//
+// Prices checked against provider list rates on 2026-12-09 and date-stamped
+// here so the table is not mistaken for a live quote. Unknown models are
+// unpriced: CostUSD returns 0 and LookupPricing returns ok=false. Callers
+// must not silently substitute a fallback rate.
 type ModelPricing struct {
 	Input      float64 `yaml:"input"`
 	Output     float64 `yaml:"output"`
@@ -21,13 +26,11 @@ type ModelPricing struct {
 	Context    int     `yaml:"context"`
 }
 
-// defaultFallback is used only for cost estimates on unrecognised models.
-var defaultFallback = ModelPricing{Input: 3.00, Output: 15.00, CacheRead: 0.30, CacheWrite: 3.75}
-
 var defaultPricing = map[string]ModelPricing{
-	// Anthropic Claude Sonnet 5 list rates (USD per MTok). Cache-write uses
-	// the published 5-minute rate; Anthropic's aggregate usage field does not
-	// distinguish 5-minute from 1-hour cache writes.
+	// Anthropic Claude list rates (USD per MTok). Cache-write uses the
+	// published 5-minute rate; aggregate usage fields do not distinguish
+	// 5-minute from 1-hour cache writes for Anthropic, or GPT-5 cached reads
+	// from cache writes for OpenAI. OpenAI cache writes here use base input rates.
 	"claude-sonnet-5":   {Input: 2.00, Output: 10.00, CacheRead: 0.20, CacheWrite: 2.50, Context: 200_000},
 	"claude-opus-4":     {Input: 15.00, Output: 75.00, CacheRead: 1.50, CacheWrite: 18.75, Context: 200_000},
 	"claude-sonnet-4":   {Input: 3.00, Output: 15.00, CacheRead: 0.30, CacheWrite: 3.75, Context: 200_000},
@@ -35,12 +38,15 @@ var defaultPricing = map[string]ModelPricing{
 	"claude-3-5-sonnet": {Input: 3.00, Output: 15.00, CacheRead: 0.30, CacheWrite: 3.75, Context: 200_000},
 	"claude-3-5-haiku":  {Input: 0.80, Output: 4.00, CacheRead: 0.08, CacheWrite: 1.00, Context: 200_000},
 	"claude-3-opus":     {Input: 15.00, Output: 75.00, CacheRead: 1.50, CacheWrite: 18.75, Context: 200_000},
-	"gpt-5":             {Input: 5.00, Output: 15.00, CacheRead: 0.50, CacheWrite: 5.00, Context: 400_000},
-	"gpt-4o":            {Input: 2.50, Output: 10.00, CacheRead: 1.25, CacheWrite: 2.50, Context: 128_000},
-	"gpt-4o-mini":       {Input: 0.15, Output: 0.60, CacheRead: 0.075, CacheWrite: 0.15, Context: 128_000},
-	"o3":                {Input: 10.00, Output: 40.00, CacheRead: 2.50, CacheWrite: 10.00, Context: 200_000},
-	"o4-mini":           {Input: 1.10, Output: 4.40, CacheRead: 0.275, CacheWrite: 1.10, Context: 200_000},
-	"ollama":            {Input: 0.00, Output: 0.00, CacheRead: 0.00, CacheWrite: 0.00, Context: 131_072},
+	// OpenAI list rates (USD per MTok).
+	"gpt-5":       {Input: 1.25, Output: 10.00, CacheRead: 0.125, CacheWrite: 1.25, Context: 400_000},
+	"gpt-5-mini":  {Input: 0.25, Output: 2.00, CacheRead: 0.025, CacheWrite: 0.25, Context: 400_000},
+	"gpt-4o":      {Input: 2.50, Output: 10.00, CacheRead: 1.25, CacheWrite: 2.50, Context: 128_000},
+	"gpt-4o-mini": {Input: 0.15, Output: 0.60, CacheRead: 0.075, CacheWrite: 0.15, Context: 128_000},
+	"o3":          {Input: 10.00, Output: 40.00, CacheRead: 2.50, CacheWrite: 10.00, Context: 200_000},
+	"o3-mini":     {Input: 1.10, Output: 4.40, CacheRead: 0.275, CacheWrite: 1.10, Context: 200_000},
+	"o4-mini":     {Input: 1.10, Output: 4.40, CacheRead: 0.275, CacheWrite: 1.10, Context: 200_000},
+	"ollama":      {Input: 0.00, Output: 0.00, CacheRead: 0.00, CacheWrite: 0.00, Context: 131_072},
 }
 
 var (
@@ -75,8 +81,17 @@ func rebuildOrder() {
 	})
 }
 
+// prefixBoundary reports whether model matches pricing key k at a separator
+// boundary: model == k, or model starts with k + "-". This prevents
+// gpt-5-mini being priced as gpt-5 and o3-mini as o3.
+func prefixBoundary(model, key string) bool {
+	return model == key || strings.HasPrefix(model, key+"-")
+}
+
 // LookupPricing returns the pricing for a model, using exact match first
-// and then the longest matching prefix. Order is deterministic.
+// and then the longest matching prefix at a separator boundary. Mini/haiku
+// variants must have their own rows or be reported as unpriced, never priced
+// as the frontier model. Order is deterministic.
 func LookupPricing(model string) (ModelPricing, bool) {
 	m := strings.ToLower(strings.TrimSpace(model))
 	if m == "" {
@@ -88,7 +103,7 @@ func LookupPricing(model string) (ModelPricing, bool) {
 		return p, true
 	}
 	for _, k := range order {
-		if strings.HasPrefix(m, k) {
+		if prefixBoundary(m, k) {
 			return pricing[k], true
 		}
 	}
@@ -105,12 +120,12 @@ func ContextWindow(model string) (int, bool) {
 	return p.Context, true
 }
 
-// CostUSD estimates the dollar cost of a turn. Unknown models fall back to
-// a documented mid-tier rate so estimates never silently become zero.
+// CostUSD estimates the dollar cost of a turn. Unpriced models return 0;
+// callers must not silently invent a price.
 func CostUSD(model string, input, cacheRead, cacheWrite, output int) float64 {
 	p, ok := LookupPricing(model)
 	if !ok {
-		p = defaultFallback
+		return 0
 	}
 	return (float64(input)*p.Input +
 		float64(cacheRead)*p.CacheRead +

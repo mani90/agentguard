@@ -40,22 +40,27 @@ type anthropicAccumulator struct {
 }
 
 func newAnthropicAccumulator(body []byte) *anthropicAccumulator {
+	return newAnthropicAccumulatorWithTracker(body, nil)
+}
+
+func newAnthropicAccumulatorWithTracker(body []byte, tracker *sessionTracker) *anthropicAccumulator {
 	// The request body is large; one header scan answers model, stream, and
-	// agent identity, and only the newest turn is decoded for inspection.
+	// agent identity, and the full user/tool history is scanned for A5
+	// secret fingerprints and repeated error signatures.
 	h := readRequestHeaders(body, true)
 	meta := telemetry.ParseSessionMeta(h.Metadata)
-	text := userContent(body)
+	scan := anthropicRequestScan(body)
+	m := turnMeta{
+		provider:       "anthropic",
+		model:          h.Model,
+		sessionID:      sessionHint(h.Metadata),
+		agentWorkspace: meta.Workspace,
+		agentParent:    meta.Parent,
+		stream:         h.Stream,
+	}
+	applyRequestScan(&m, &scan, tracker)
 	return &anthropicAccumulator{
-		meta: turnMeta{
-			provider:       "anthropic",
-			model:          h.Model,
-			sessionID:      sessionHint(h.Metadata),
-			agentWorkspace: meta.Workspace,
-			agentParent:    meta.Parent,
-			stream:         h.Stream,
-			secretHits:     ScanSecrets(text),
-			errSigs:        anthropicErrorSignatures(text),
-		},
+		meta:   m,
 		blocks: map[int]*anthropicBlock{},
 	}
 }
@@ -291,6 +296,60 @@ func userBlocks(content string) []AnthropicContentBlock {
 		return nil
 	}
 	return blocks
+}
+
+// anthropicRequestScan scans every user/tool message in the conversation
+// history, not just the newest turn. Secrets become in-memory fingerprints;
+// repeated error signatures are counted so they can be deduplicated later.
+func anthropicRequestScan(body []byte) requestScan {
+	var scan requestScan
+	var req struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return scan
+	}
+	for _, msg := range req.Messages {
+		switch strings.ToLower(strings.TrimSpace(msg.Role)) {
+		case "user", "tool", "function":
+			scanAnthropicContent(&scan, msg.Content)
+		}
+	}
+	return scan
+}
+
+func scanAnthropicContent(scan *requestScan, raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		scan.addSecrets(s)
+		return
+	}
+	var blocks []AnthropicContentBlock
+	if json.Unmarshal(raw, &blocks) != nil {
+		return
+	}
+	for _, b := range blocks {
+		if b.Text != "" {
+			scan.addSecrets(b.Text)
+		}
+		if b.Type != "tool_result" || len(b.Content) == 0 {
+			continue
+		}
+		text := rawText(b.Content)
+		if text == "" {
+			continue
+		}
+		scan.addSecrets(text)
+		if b.IsError {
+			scan.addErrorText(text)
+		}
+	}
 }
 
 // anthropicErrorSignatures lists the deduplicated error signatures carried by
